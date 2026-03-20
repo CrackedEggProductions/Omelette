@@ -1,0 +1,21 @@
+{
+  "name": "omlette-scheduler",
+  "version": "0.1.0",
+  "description": "Framework for the Omlette release: onboarding tokens, Frame Maker, and Comment Generator.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check src/main.js && node --check preload.js && node --check src/app.js && node --check src/backend/service.js && node --check src/backend/state-store.js && node --check modules/frame-maker/frame-maker.js && node --check modules/comment-generator/comment-schema.js && node --check modules/onboarding/configStore.js && node --check modules/onboarding/token-manager.js && node --check modules/onboarding/oauth-client.js"
+  },
+  "keywords": [
+    "omlette",
+    "scheduler",
+    "crackedegg",
+    "auntiebee"
+  ],
+  "author": "Cracked Egg Productions",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^26.2.2"
+  }
+}
