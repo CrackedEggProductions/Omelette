@@ -1,6 +1,7 @@
 const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { buildArchiveRuntimeSettings } = require('./shared/archive-settings');
 const stateStore = require('./backend/state-store');
 const FrameMakerSettings = require('../modules/frame-maker/frame-maker');
 
@@ -159,10 +160,7 @@ function createWindow() {
 }
 
 function getBasicArchiveDirectory() {
-  if (app.isPackaged) {
-    return path.join(path.dirname(app.getPath('exe')), 'Archive');
-  }
-  return path.join(app.getAppPath(), 'Archive');
+  return path.join(app.getPath('userData'), 'Archive');
 }
 
 function getArchiveDialogStartPath(currentDirectory = '') {
@@ -212,22 +210,7 @@ async function ensureDirectory(directoryPath) {
 }
 
 function normalizeArchiveOptions(archiveOptions = {}) {
-  const profile = archiveOptions.profile === 'advanced' ? 'advanced' : 'basic';
-  const customDirectory = String(archiveOptions.customDirectory || archiveOptions.directory || '').trim();
-  const directory = profile === 'advanced' && customDirectory ? customDirectory : getBasicArchiveDirectory();
-  const autoClearDaysRaw = Number(archiveOptions.autoClearDays);
-  const autoClearDays = profile === 'advanced' && Number.isFinite(autoClearDaysRaw) && autoClearDaysRaw > 0
-    ? Math.floor(autoClearDaysRaw)
-    : 0;
-  return {
-    enabled: Boolean(archiveOptions.enabled),
-    profile,
-    mode: profile === 'advanced' && archiveOptions.transferMode === 'move' ? 'move' : 'copy',
-    directory,
-    customDirectory,
-    autoClearDays,
-    lastAutoClearAt: String(archiveOptions.lastAutoClearAt || '').trim()
-  };
+  return buildArchiveRuntimeSettings(archiveOptions, getBasicArchiveDirectory());
 }
 
 function buildArchiveFileName(sourcePath) {

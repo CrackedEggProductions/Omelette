@@ -41,6 +41,13 @@ const state = {
     fileCount: 0,
     totalBytes: 0
   },
+  onboardingWizard: {
+    availablePages: [],
+    selectedPageIds: [],
+    defaultPageId: "",
+    statuses: [],
+    diagnostics: null
+  },
   metrics: {
     selectedPageId: "",
     rangeDays: 28,
@@ -56,8 +63,9 @@ const state = {
 const SCHEDULE_HORIZON_DAYS = 365;
 const SCHEDULE_JITTER_MINUTES = 5;
 const SCHEDULE_JITTER_MS = SCHEDULE_JITTER_MINUTES * 60_000;
+const PAGE_STATUS_REFRESH_INTERVAL_MS = 60_000;
 const THEME_STORAGE_KEY = "omlette-theme";
-const FRAME_PATTERN_FAMILIES = [
+const FALLBACK_FRAME_PATTERN_FAMILIES = [
   { key: "shapes", label: "Shapes" },
   { key: "lines", label: "Stripes and lines" },
   { key: "geometry", label: "Geometry and tiling" },
@@ -65,31 +73,63 @@ const FRAME_PATTERN_FAMILIES = [
   { key: "textures", label: "Textures" },
   { key: "cute", label: "Cute and crafty motifs" }
 ];
-const FRAME_PATTERN_ALIASES = {
+const FALLBACK_FRAME_PATTERN_ALIASES = {
   dots: "circles",
   stripes: "horizontal-stripes"
 };
-const DEFAULT_FRAME_PATTERNS = [
-  { name: "circles", label: "Circles", family: "shapes", description: "Repeated circular dots across the frame", locked: false },
-  { name: "squares", label: "Squares", family: "shapes", description: "Repeated square tiles across the frame", locked: false },
-  { name: "triangles", label: "Triangles", family: "shapes", description: "Repeated triangle motifs across the frame", locked: false },
-  { name: "diamonds", label: "Diamonds", family: "shapes", description: "Tilted diamond tiles laid out on a grid", locked: false },
-  { name: "horizontal-stripes", label: "Horizontal Stripes", family: "lines", description: "Repeated horizontal stripe bands", locked: false },
-  { name: "vertical-stripes", label: "Vertical Stripes", family: "lines", description: "Repeated vertical stripe bands", locked: false },
-  { name: "diagonal-stripes", label: "Diagonal Stripes", family: "lines", description: "Repeating diagonal stripe bands", locked: false },
-  { name: "cross-lines", label: "Cross Lines", family: "lines", description: "Thin crossing linework across the frame", locked: false },
-  { name: "checkerboard", label: "Checkerboard", family: "geometry", description: "Offset checks for a tiled geometric look", locked: false },
-  { name: "chevrons", label: "Chevrons", family: "geometry", description: "Stacked zig-zag chevrons across the frame", locked: false },
-  { name: "top-to-bottom-gradient", label: "Top to Bottom Gradient", family: "gradients", description: "A vertical gradient blend from the first pattern colour to the second", locked: false },
-  { name: "side-to-side-gradient", label: "Side to Side Gradient", family: "gradients", description: "A horizontal gradient blend from the first pattern colour to the second", locked: false },
-  { name: "sunburst", label: "Sunburst", family: "gradients", description: "Radiating spokes from the centre of the frame", locked: false },
-  { name: "concentric-rings", label: "Concentric Rings", family: "gradients", description: "Soft ring bands moving outward from the centre", locked: false },
-  { name: "speckles", label: "Speckles", family: "textures", description: "Small scattered paint-speckle texture", locked: false },
-  { name: "woven-dash", label: "Woven Dash", family: "textures", description: "Short woven dashes for a fabric-like surface", locked: false },
-  { name: "hearts", label: "Hearts", family: "cute", description: "Small repeated heart motifs", locked: false },
-  { name: "stars", label: "Stars", family: "cute", description: "Tiny repeated star motifs", locked: false }
+const FALLBACK_FRAME_PATTERNS = [
+  { name: "circles", label: "Circles", family: "shapes", description: "Repeated circular dots across the frame", locked: false }
 ];
+const FALLBACK_FRAME_WORKING_SETTINGS = {
+  builderMode: "basic",
+  backgroundBand: 48,
+  borderMode: "custom",
+  recipeShuffleSeed: "",
+  selectedPatternNames: ["circles"],
+  pattern_mode: "circles",
+  border_width: 24,
+  borderColors: ["#2F6BFF", "#1E3A8A", "#60A5FA"],
+  backgroundColors: ["#F6F4EF", "#FFF1C7", "#E8F2FF"],
+  patternColors: ["#1E3A8A", "#2F6BFF", "#0F766E"],
+  patternDensity: 52,
+  profileId: "",
+  backgroundAssetId: "",
+  frameAssetId: "",
+  cornerAssetId: "",
+  iconCorner: "top-right",
+  iconPlacement: "half-overlap",
+  iconScalePercent: 34,
+  iconOpacityPercent: 100
+};
+const FRAME_RUNTIME_DEFAULTS = window.omletteRuntime?.frameMakerDefaults || {};
+const FRAME_PATTERN_FAMILIES = Array.isArray(FRAME_RUNTIME_DEFAULTS.families) && FRAME_RUNTIME_DEFAULTS.families.length
+  ? FRAME_RUNTIME_DEFAULTS.families.map((family) => ({ ...family }))
+  : FALLBACK_FRAME_PATTERN_FAMILIES;
+const FRAME_PATTERN_ALIASES = {
+  ...FALLBACK_FRAME_PATTERN_ALIASES,
+  ...(FRAME_RUNTIME_DEFAULTS.aliases || {})
+};
+const DEFAULT_FRAME_PATTERNS = Array.isArray(FRAME_RUNTIME_DEFAULTS.patterns) && FRAME_RUNTIME_DEFAULTS.patterns.length
+  ? FRAME_RUNTIME_DEFAULTS.patterns.map((pattern) => ({ ...pattern }))
+  : FALLBACK_FRAME_PATTERNS;
+const DEFAULT_FRAME_WORKING_SETTINGS = {
+  ...FALLBACK_FRAME_WORKING_SETTINGS,
+  ...(FRAME_RUNTIME_DEFAULTS.workingSettings || {})
+};
+const archiveSettingsApi = window.OmletteArchiveSettings || {};
+const normalizeArchiveSettings = typeof archiveSettingsApi.normalizeArchiveSettings === "function"
+  ? archiveSettingsApi.normalizeArchiveSettings
+  : (archive) => ({
+      enabled: false,
+      profile: "advanced",
+      transferMode: "copy",
+      customDirectory: "",
+      autoClearDays: 0,
+      lastAutoClearAt: "",
+      ...(archive || {})
+    });
 let persistFrameSettingsTimer = null;
+let pageStatusRefreshTimer = null;
 
 function readStoredTheme() {
   try {
@@ -123,29 +163,50 @@ function getFramePatternLibrary() {
   return patterns.map((pattern) => normalizeFramePatternEntry(pattern));
 }
 
-function getFramePatternFamilySelect(familyKey) {
-  const map = {
-    shapes: elements.framePatternFamilyShapes,
-    lines: elements.framePatternFamilyLines,
-    geometry: elements.framePatternFamilyGeometry,
-    gradients: elements.framePatternFamilyGradients,
-    textures: elements.framePatternFamilyTextures,
-    cute: elements.framePatternFamilyCute
-  };
-  return map[familyKey] || null;
+function normalizeSelectedFramePatternNames(patternNames = [], patterns = getFramePatternLibrary(), fallbackName = "") {
+  const availableNames = new Set(patterns.map((pattern) => pattern.name));
+  const source = Array.isArray(patternNames) ? patternNames : [patternNames];
+  const normalized = source
+    .map((name) => FRAME_PATTERN_ALIASES[name] || name || "")
+    .filter((name, index, collection) => Boolean(name) && availableNames.has(name) && collection.indexOf(name) === index);
+  const fallbackPattern = FRAME_PATTERN_ALIASES[fallbackName] || fallbackName || patterns[0]?.name || DEFAULT_FRAME_PATTERNS[0].name;
+  if (!normalized.length && fallbackPattern) {
+    normalized.push(fallbackPattern);
+  }
+  return normalized;
 }
 
-function syncVisibleFramePatternSelectors(selectedName) {
-  const normalizedSelectedName = FRAME_PATTERN_ALIASES[selectedName] || selectedName || "";
+function resolveFramePatternSelection(settings = state.frameSettings) {
   const patterns = getFramePatternLibrary();
-  FRAME_PATTERN_FAMILIES.forEach((family) => {
-    const select = getFramePatternFamilySelect(family.key);
-    if (!select) {
-      return;
-    }
-    const activePattern = patterns.find((pattern) => pattern.family === family.key && pattern.name === normalizedSelectedName);
-    select.value = activePattern?.name || "";
-  });
+  const selectedPatternNames = normalizeSelectedFramePatternNames(
+    settings.selectedPatternNames || [settings.pattern_mode],
+    patterns,
+    settings.pattern_mode
+  );
+  const primaryPattern = selectedPatternNames[0] || patterns[0]?.name || DEFAULT_FRAME_PATTERNS[0].name;
+  return {
+    patterns,
+    primaryPattern,
+    selectedPatternNames
+  };
+}
+
+function syncVisibleFramePatternControls(settings = state.frameSettings) {
+  const selection = resolveFramePatternSelection(settings);
+  const selectedNames = new Set(selection.selectedPatternNames);
+  if (elements.framePattern) {
+    elements.framePattern.value = selection.primaryPattern;
+  }
+  if (elements.framePatternGroups) {
+    elements.framePatternGroups
+      .querySelectorAll("[data-frame-pattern-name]")
+      .forEach((button) => {
+        const patternName = button.getAttribute("data-frame-pattern-name") || "";
+        const isActive = selectedNames.has(patternName);
+        button.classList.toggle("is-active", isActive);
+        button.setAttribute("aria-pressed", isActive ? "true" : "false");
+      });
+  }
 }
 
 function drawDiamond(context, x, y, size) {
@@ -525,7 +586,15 @@ Object.assign(elements, {
   archiveSettingsSaveButton: document.querySelector("#archive-settings-save-button"),
   closeArchiveSettingsButton: document.querySelector("#close-archive-settings-button"),
   startOnboardingButton: document.querySelector("#start-onboarding-button"),
+  retestOnboardingButton: document.querySelector("#retest-onboarding-button"),
+  refreshOnboardingPagesButton: document.querySelector("#refresh-onboarding-pages-button"),
+  saveOnboardingPagesButton: document.querySelector("#save-onboarding-pages-button"),
   onboardingStatus: document.querySelector("#onboarding-status"),
+  onboardingWizardSummary: document.querySelector("#onboarding-wizard-summary"),
+  onboardingStepList: document.querySelector("#onboarding-step-list"),
+  onboardingDiagnosticsBody: document.querySelector("#onboarding-diagnostics-body"),
+  onboardingPageSelection: document.querySelector("#onboarding-page-selection"),
+  onboardingPageList: document.querySelector("#onboarding-page-list"),
   connectionStatus: document.querySelector("#connection-status"),
   archivePanel: document.querySelector("#archive-panel"),
   archiveModeIndicator: document.querySelector("#archive-mode-indicator"),
@@ -533,15 +602,16 @@ Object.assign(elements, {
   archiveDirectory: document.querySelector("#archive-directory"),
   archiveFileCount: document.querySelector("#archive-file-count"),
   archiveSize: document.querySelector("#archive-size"),
-  archiveToggleButton: document.querySelector("#archive-toggle-button"),
+  archiveEnableButton: document.querySelector("#archive-enable-button"),
+  archiveDisableButton: document.querySelector("#archive-disable-button"),
   archiveSettingsButton: document.querySelector("#archive-settings-button"),
   archiveClearButton: document.querySelector("#archive-clear-button"),
-  commentFieldsList: document.querySelector("#comment-fields-list"),
-  newCommentFieldName: document.querySelector("#new-comment-field-name"),
-  addCommentFieldButton: document.querySelector("#add-comment-field"),
-  commentFieldSelect: document.querySelector("#comment-field-select"),
-  newCommentEntry: document.querySelector("#new-comment-entry"),
-  addCommentEntryButton: document.querySelector("#add-comment-entry"),
+  openCommentGeneratorSettings: document.querySelector("#open-comment-generator-settings"),
+  commentGeneratorModal: document.querySelector("#comment-generator-modal"),
+  commentGeneratorStatus: document.querySelector("#comment-generator-status"),
+  commentGeneratorList: document.querySelector("#comment-generator-list"),
+  commentGeneratorAddBucket: document.querySelector("#comment-generator-add-bucket"),
+  closeCommentGeneratorButton: document.querySelector("#close-comment-generator-button"),
   exportBackupButton: document.querySelector("#export-backup-button"),
   importBackupButton: document.querySelector("#import-backup-button"),
   testConnectionButton: document.querySelector("#test-connection-button"),
@@ -566,6 +636,8 @@ Object.assign(elements, {
   categoryColor: document.querySelector("#category-color"),
   categoryCue: document.querySelector("#category-cue"),
   categoryList: document.querySelector("#category-list"),
+  composerModal: document.querySelector("#composer-modal"),
+  closeComposerButton: document.querySelector("#close-composer-button"),
   queueForm: document.querySelector("#queue-form"),
   queueTitle: document.querySelector("#queue-title"),
   queueSubmitButton: document.querySelector("#queue-submit-button"),
@@ -615,6 +687,7 @@ Object.assign(elements, {
   monthViewButton: document.querySelector("#month-view-button"),
   weekViewButton: document.querySelector("#week-view-button"),
   rangeTitle: document.querySelector("#range-title"),
+  rangeSubtitle: document.querySelector("#range-subtitle"),
   monthView: document.querySelector("#month-view"),
   weekView: document.querySelector("#week-view"),
   metricsScreen: document.querySelector("#metrics-screen"),
@@ -649,17 +722,10 @@ Object.assign(elements, {
   frameBuilderHelp: document.querySelector("#frame-builder-help"),
   frameAdvancedSection: document.querySelector("#frame-advanced-section"),
   frameBackgroundBand: document.querySelector("#frame-background-band"),
+  frameBorderToggle: document.querySelector("#frame-border-toggle"),
   frameBorderMode: document.querySelector("#frame-border-mode"),
-  frameBorderColor: document.querySelector("#frame-border-color"),
-  frameBorderColorPicker: document.querySelector("#frame-border-color-picker"),
-  frameBackgroundColor: document.querySelector("#frame-background-color"),
-  frameBackgroundColorPicker: document.querySelector("#frame-background-color-picker"),
-  framePatternColor: document.querySelector("#frame-pattern-color"),
-  framePatternColorPicker: document.querySelector("#frame-pattern-color-picker"),
-  framePatternColorSecondaryRow: document.querySelector("#frame-pattern-color-secondary-row"),
-  framePatternColorSecondary: document.querySelector("#frame-pattern-color-secondary"),
-  framePatternColorSecondaryPicker: document.querySelector("#frame-pattern-color-secondary-picker"),
   framePatternDensity: document.querySelector("#frame-pattern-density"),
+  framePatternGroups: document.querySelector("#frame-pattern-groups"),
   framePatternFamilyShapes: document.querySelector("#frame-pattern-family-shapes"),
   framePatternFamilyLines: document.querySelector("#frame-pattern-family-lines"),
   framePatternFamilyGeometry: document.querySelector("#frame-pattern-family-geometry"),
@@ -690,9 +756,61 @@ Object.assign(elements, {
   frameIconOpacity: document.querySelector("#frame-icon-opacity"),
   frameBorderWidth: document.querySelector("#frame-border-width"),
   frameBorderWidthValue: document.querySelector("#frame-border-width-value"),
-  frameJitterEnabled: document.querySelector("#frame-jitter-enabled"),
   frameLogoACorner: document.querySelector("#frame-logo-a-corner"),
   frameLogoBCorner: document.querySelector("#frame-logo-b-corner")
+});
+
+const FRAME_RECIPE_SLOT_NUMBERS = [1, 2, 3];
+const FRAME_BACKGROUND_BAND_MULTIPLIERS = [2, 3, 4, 5];
+elements.frameRecipeColorInputs = FRAME_RECIPE_SLOT_NUMBERS.map((slot) => document.querySelector(`#frame-recipe-color-${slot}`));
+elements.frameRecipeColorPickers = FRAME_RECIPE_SLOT_NUMBERS.map((slot) => document.querySelector(`#frame-recipe-color-${slot}-picker`));
+elements.frameBackgroundBandOptions = Array.from(document.querySelectorAll("[data-frame-background-multiplier]"));
+elements.frameBackgroundBandValue = document.querySelector("#frame-background-band-value");
+
+const createArchiveUi = window.OmletteArchiveUI?.createArchiveUi;
+const createArchiveController = window.OmletteArchiveController?.createArchiveController;
+const createSettingsController = window.OmletteSettingsController?.createSettingsController;
+
+if (typeof createArchiveUi !== "function") {
+  throw new Error("OmletteArchiveUI.createArchiveUi is not available.");
+}
+if (typeof createArchiveController !== "function") {
+  throw new Error("OmletteArchiveController.createArchiveController is not available.");
+}
+if (typeof createSettingsController !== "function") {
+  throw new Error("OmletteSettingsController.createSettingsController is not available.");
+}
+
+const archiveUi = createArchiveUi({
+  elements,
+  getArchiveSettings,
+  requestFrame: (callback) => requestAnimationFrame(callback),
+  state
+});
+
+const archiveController = createArchiveController({
+  archiveUi,
+  elements,
+  getArchiveSettings,
+  persist,
+  render,
+  renderArchivePanel,
+  renderSettings,
+  setStatusMessage,
+  state,
+  windowObject: window
+});
+
+const settingsController = createSettingsController({
+  archiveController,
+  archiveUi,
+  elements,
+  persist,
+  render,
+  renderArchivePanel,
+  renderPageStatusBanner,
+  state,
+  windowObject: window
 });
 
 function bindThemeToggle() {
@@ -758,80 +876,16 @@ function bindCalendarControls() {
 bindCalendarControls();
 
 function bindArchiveControls() {
-  if (elements.archiveToggleButton && elements.archiveToggleButton.dataset.bound !== "true") {
-    elements.archiveToggleButton.dataset.bound = "true";
-    elements.archiveToggleButton.addEventListener("click", () => {
-      onToggleArchiveFromSidebar().catch((error) => {
-        console.error("Archive toggle failed", error);
-      });
-    });
-  }
-  if (elements.archiveSettingsButton && elements.archiveSettingsButton.dataset.bound !== "true") {
-    elements.archiveSettingsButton.dataset.bound = "true";
-    elements.archiveSettingsButton.addEventListener("click", openArchiveSettings);
-  }
-  if (elements.closeArchiveSettingsButton && elements.closeArchiveSettingsButton.dataset.bound !== "true") {
-    elements.closeArchiveSettingsButton.dataset.bound = "true";
-    elements.closeArchiveSettingsButton.addEventListener("click", closeArchiveSettingsModal);
-  }
-  if (elements.archiveSettingsSaveButton && elements.archiveSettingsSaveButton.dataset.bound !== "true") {
-    elements.archiveSettingsSaveButton.dataset.bound = "true";
-    elements.archiveSettingsSaveButton.addEventListener("click", () => {
-      onSaveArchiveSettings().catch((error) => {
-        console.error("Archive settings save failed", error);
-      });
-    });
-  }
-  if (elements.archiveSettingsChooseDirectory && elements.archiveSettingsChooseDirectory.dataset.bound !== "true") {
-    elements.archiveSettingsChooseDirectory.dataset.bound = "true";
-    elements.archiveSettingsChooseDirectory.addEventListener("click", () => {
-      onChooseArchiveDirectoryFromModal().catch((error) => {
-        console.error("Archive directory choose failed", error);
-      });
-    });
-  }
-  if (elements.archiveSettingsDirectory && elements.archiveSettingsDirectory.dataset.bound !== "true") {
-    elements.archiveSettingsDirectory.dataset.bound = "true";
-    elements.archiveSettingsDirectory.addEventListener("click", () => {
-      if (elements.archiveSettingsMode?.value !== "advanced") {
-        return;
-      }
-      onChooseArchiveDirectoryFromModal().catch((error) => {
-        console.error("Archive directory input choose failed", error);
-      });
-    });
-  }
-  if (elements.archiveSettingsChooseRow && elements.archiveSettingsChooseRow.dataset.bound !== "true") {
-    elements.archiveSettingsChooseRow.dataset.bound = "true";
-    elements.archiveSettingsChooseRow.addEventListener("dblclick", () => {
-      if (elements.archiveSettingsMode?.value !== "advanced") {
-        return;
-      }
-      onChooseArchiveDirectoryFromModal().catch((error) => {
-        console.error("Archive directory row choose failed", error);
-      });
-    });
-  }
-  if (elements.archiveSettingsEnabled && elements.archiveSettingsEnabled.dataset.bound !== "true") {
-    elements.archiveSettingsEnabled.dataset.bound = "true";
-    elements.archiveSettingsEnabled.addEventListener("change", () => {
-      onArchiveSettingsEnabledChange().catch((error) => {
-        console.error("Archive enabled change failed", error);
-      });
-    });
-  }
-  if (elements.archiveSettingsMode && elements.archiveSettingsMode.dataset.bound !== "true") {
-    elements.archiveSettingsMode.dataset.bound = "true";
-    elements.archiveSettingsMode.addEventListener("change", renderArchiveModalState);
-  }
-  if (elements.archiveClearButton && elements.archiveClearButton.dataset.bound !== "true") {
-    elements.archiveClearButton.dataset.bound = "true";
-    elements.archiveClearButton.addEventListener("click", () => {
-      onClearArchive().catch((error) => {
-        console.error("Archive clear failed", error);
-      });
-    });
-  }
+  archiveUi.bindControls({
+    onClearArchive: archiveController.clearArchive,
+    onCloseSettings: closeArchiveSettingsModal,
+    onChooseDirectoryFromModal: archiveController.chooseModalDirectory,
+    onDisable: archiveController.onDisableFromSidebar,
+    onEnable: archiveController.onEnableFromSidebar,
+    onOpenSettings: openArchiveSettings,
+    onSaveSettings: archiveController.saveSettings,
+    onSettingsEnabledChange: archiveController.onSettingsEnabledChange
+  });
 }
 
 bindArchiveControls();
@@ -868,6 +922,18 @@ function bindFrameMakerControls() {
       });
     });
   }
+  if (elements.frameBorderToggle && elements.frameBorderToggle.dataset.bound !== "true") {
+    elements.frameBorderToggle.dataset.bound = "true";
+    elements.frameBorderToggle.addEventListener("click", () => {
+      state.frameSettings.borderMode = state.frameSettings.borderMode === "none" ? "custom" : "none";
+      if (elements.frameBorderMode) {
+        elements.frameBorderMode.value = state.frameSettings.borderMode;
+      }
+      syncFrameControls({ renderPreview: false });
+      schedulePersistFrameSettings();
+      setFramePreviewPendingStatus();
+    });
+  }
   if (elements.previewFrameButton && elements.previewFrameButton.dataset.bound !== "true") {
     elements.previewFrameButton.dataset.bound = "true";
     elements.previewFrameButton.addEventListener("click", () => {
@@ -886,25 +952,19 @@ function bindFrameMakerControls() {
       });
     });
   }
-  [
-    elements.framePatternFamilyShapes,
-    elements.framePatternFamilyLines,
-    elements.framePatternFamilyGeometry,
-    elements.framePatternFamilyGradients,
-    elements.framePatternFamilyTextures,
-    elements.framePatternFamilyCute
-  ].forEach((select) => {
-    if (!select || select.dataset.bound === "true") {
-      return;
-    }
-    select.dataset.bound = "true";
-    select.addEventListener("change", () => {
-      onFramePatternChange(select.value).catch((error) => {
+  if (elements.framePatternGroups && elements.framePatternGroups.dataset.bound !== "true") {
+    elements.framePatternGroups.dataset.bound = "true";
+    elements.framePatternGroups.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-frame-pattern-name]");
+      if (!button) {
+        return;
+      }
+      onFramePatternChange(button.getAttribute("data-frame-pattern-name") || "").catch((error) => {
         console.error("Frame pattern change failed", error);
         elements.frameStatus.textContent = error?.message || "Could not change pattern.";
       });
     });
-  });
+  }
   if (elements.frameBuilderMode && elements.frameBuilderMode.dataset.bound !== "true") {
     elements.frameBuilderMode.dataset.bound = "true";
     elements.frameBuilderMode.addEventListener("change", () => {
@@ -915,33 +975,52 @@ function bindFrameMakerControls() {
     });
   }
   [
-    elements.frameBackgroundBand,
     elements.frameBorderMode,
     elements.frameBorderWidth,
-    elements.frameBorderColor,
-    elements.frameBorderColorPicker,
-    elements.frameBackgroundColor,
-    elements.frameBackgroundColorPicker,
-    elements.framePatternColor,
-    elements.framePatternColorPicker,
-    elements.framePatternColorSecondary,
-    elements.framePatternColorSecondaryPicker,
+    ...elements.frameRecipeColorInputs,
+    ...elements.frameRecipeColorPickers,
     elements.framePatternDensity,
     elements.frameIconCorner,
     elements.frameIconPlacement,
     elements.frameIconScale,
-    elements.frameIconOpacity,
-    elements.frameJitterEnabled
+    elements.frameIconOpacity
   ].forEach((control) => {
     if (!control || control.dataset.bound === "true") {
       return;
     }
     control.dataset.bound = "true";
     control.addEventListener(control.type === "text" ? "change" : "input", () => {
-      syncFrameColorInputs();
+      const defaults = defaultFrameSettings();
+      const linkedColors = sanitizeFrameRecipeColors(
+        collectRecipeColors(
+          elements.frameRecipeColorInputs,
+          elements.frameRecipeColorPickers,
+          resolveLinkedFrameRecipeColors(state.frameSettings, defaults),
+          defaults.borderColors
+        ),
+        defaults.borderColors
+      );
+      syncRecipeColorControls(elements.frameRecipeColorInputs, elements.frameRecipeColorPickers, linkedColors);
       state.frameSettings = collectFrameSettings();
-      renderGeneratedFramePreview();
+      syncFrameBorderWidthLabel(state.frameSettings.border_width);
+      renderFrameBuilderState();
       schedulePersistFrameSettings();
+      setFramePreviewPendingStatus();
+    });
+  });
+  elements.frameBackgroundBandOptions.forEach((button) => {
+    if (!button || button.dataset.bound === "true") {
+      return;
+    }
+    button.dataset.bound = "true";
+    button.addEventListener("click", () => {
+      const borderWidth = clampFrameBorderWidth(elements.frameBorderWidth?.value, defaultFrameSettings().border_width);
+      const multiplier = Number(button.dataset.frameBackgroundMultiplier) || FRAME_BACKGROUND_BAND_MULTIPLIERS[0];
+      syncFrameBackgroundControls(multiplier, borderWidth);
+      state.frameSettings = collectFrameSettings();
+      renderFrameBuilderState();
+      schedulePersistFrameSettings();
+      setFramePreviewPendingStatus();
     });
   });
   if (elements.framePalette && elements.framePalette.dataset.bound !== "true") {
@@ -1101,47 +1180,32 @@ async function bootstrap() {
   const rawState = await window.schedulerApi.loadState();
   state.data = normalizeState(rawState);
   state.data.settings.theme = resolveTheme(rawState?.settings?.theme);
+  state.viewMode = state.data.settings.calendarViewMode === "week" ? "week" : "month";
   if (syncRollingCategorySlots()) {
     await persist();
   }
   state.selectedDate = toDateKey(new Date());
-  state.visibleDate = startOfWeek(new Date());
+  state.visibleDate = state.viewMode === "month" ? startOfMonth(new Date()) : startOfWeek(new Date());
   if (state.data.scheduleSlots.length > 0) {
     const firstSlotDate = new Date(state.data.scheduleSlots[0].scheduledAt);
     state.selectedDate = toDateKey(firstSlotDate);
-    state.visibleDate = startOfWeek(firstSlotDate);
+    state.visibleDate = state.viewMode === "month" ? startOfMonth(firstSlotDate) : startOfWeek(firstSlotDate);
   }
   if (state.data.categories.length > 0) {
     state.activeCategoryId = state.data.categories[0].id;
   }
   state.metrics.selectedPageId = state.data.settings.defaultPageId || state.data.settings.pages[0]?.id || "";
   await Promise.all([loadFrameMakerResources(), loadCommentFields()]);
-  await refreshArchiveInfo();
+  await archiveController.refreshInfo();
   bindEvents();
   syncDefaults();
   render();
+  settingsController.refreshPageStatuses().catch(() => {});
+  startPageStatusRefreshLoop();
 }
 
 function normalizeState(data) {
-  const rawArchive = data?.settings?.archive || {};
-  const normalizedArchive = {
-    enabled: false,
-    profile: "basic",
-    transferMode: "copy",
-    customDirectory: "",
-    autoClearDays: 0,
-    lastAutoClearAt: "",
-    ...(rawArchive || {})
-  };
-  if (!normalizedArchive.profile) {
-    normalizedArchive.profile = rawArchive.customDirectory || rawArchive.directory || rawArchive.mode === "move" ? "advanced" : "basic";
-  }
-  if (!normalizedArchive.transferMode) {
-    normalizedArchive.transferMode = rawArchive.mode === "move" ? "move" : "copy";
-  }
-  if (!normalizedArchive.customDirectory) {
-    normalizedArchive.customDirectory = String(rawArchive.customDirectory || rawArchive.directory || "").trim();
-  }
+  const normalizedArchive = normalizeArchiveSettings(data?.settings?.archive || {});
   return {
     settings: {
       graphVersion: "v22.0",
@@ -1150,6 +1214,7 @@ function normalizeState(data) {
       appSecret: "",
       redirectUri: "https://www.facebook.com/connect/login_success.html",
       theme: "light",
+      calendarViewMode: "month",
       archive: {
         enabled: false,
         mode: "copy",
@@ -1196,17 +1261,7 @@ function on(element, eventName, handler) {
 }
 
 function getArchiveSettings() {
-  const archive = state.data?.settings?.archive || {};
-  const profile = archive.profile === "advanced" ? "advanced" : "basic";
-  const autoClearDaysRaw = Number(archive.autoClearDays);
-  return {
-    enabled: Boolean(archive.enabled),
-    profile,
-    transferMode: profile === "advanced" && archive.transferMode === "move" ? "move" : "copy",
-    customDirectory: String(archive.customDirectory || "").trim(),
-    autoClearDays: profile === "advanced" && Number.isFinite(autoClearDaysRaw) && autoClearDaysRaw > 0 ? Math.floor(autoClearDaysRaw) : 0,
-    lastAutoClearAt: String(archive.lastAutoClearAt || "").trim()
-  };
+  return normalizeArchiveSettings(state.data?.settings?.archive || {});
 }
 
 function normalizeQueueItem(item = {}) {
@@ -1240,16 +1295,6 @@ function normalizeQueueItem(item = {}) {
     firstCommentLastError: item?.firstCommentLastError || "",
     errorMessage: item?.errorMessage || "",
     ...normalizedMedia
-  };
-}
-
-function getArchiveBridge() {
-  const api = window.schedulerApi || {};
-  const directArchiveApi = window.archiveApi || {};
-  return {
-    selectDirectory: directArchiveApi.selectDirectory || api.archive?.selectDirectory || api.selectArchiveDirectory,
-    getInfo: directArchiveApi.getInfo || api.archive?.getInfo || api.getArchiveInfo,
-    clear: directArchiveApi.clear || api.archive?.clear || api.clearArchive
   };
 }
 
@@ -1338,121 +1383,48 @@ async function onImportIconFromFileInput() {
   elements.frameStatus.textContent = `${assets.length} corner icon${assets.length === 1 ? "" : "s"} imported for this session.`;
 }
 
-function describeArchiveBridge() {
-  const api = window.schedulerApi || {};
-  const directArchiveApi = window.archiveApi || {};
-  const schedulerKeys = Object.keys(api).sort();
-  const archiveKeys = Object.keys(directArchiveApi).sort();
-  return `schedulerApi keys: ${schedulerKeys.join(", ") || "(none)"} | archiveApi keys: ${archiveKeys.join(", ") || "(none)"}`;
-}
-
-async function refreshArchiveInfo() {
-  try {
-    const archiveBridge = getArchiveBridge();
-    if (typeof archiveBridge.getInfo !== "function") {
-      throw new Error(`Archive tools are not available in this build. ${describeArchiveBridge()}`);
-    }
-    syncArchiveInfo(await archiveBridge.getInfo(getArchiveSettings()), true);
-  } catch {
-    state.archiveInfo = {
-      ...getArchiveSettings(),
-      mode: getArchiveSettings().transferMode,
-      directory: getArchiveSettings().customDirectory,
-      fileCount: 0,
-      totalBytes: 0
-    };
-  }
-}
-
-function formatBytes(totalBytes) {
-  const value = Number(totalBytes) || 0;
-  if (value < 1024) {
-    return `${value} B`;
-  }
-  const units = ["KB", "MB", "GB", "TB"];
-  let size = value / 1024;
-  let unitIndex = 0;
-  while (size >= 1024 && unitIndex < units.length - 1) {
-    size /= 1024;
-    unitIndex += 1;
-  }
-  return `${size.toFixed(size >= 10 ? 0 : 1)} ${units[unitIndex]}`;
-}
-
-function syncArchiveInfo(archiveInfo, persistLater = false) {
-  if (!archiveInfo) {
-    return;
-  }
-  state.archiveInfo = archiveInfo;
-  if (archiveInfo.lastAutoClearAt && archiveInfo.lastAutoClearAt !== state.data.settings.archive?.lastAutoClearAt) {
-    state.data.settings.archive = {
-      ...(state.data.settings.archive || {}),
-      lastAutoClearAt: archiveInfo.lastAutoClearAt
-    };
-    if (persistLater) {
-      persist().catch(() => {});
-    }
-  }
-}
-
 function renderArchiveSettingsState() {
-  const archiveSettings = getArchiveSettings();
-  const isAdvanced = archiveSettings.profile === "advanced";
-  elements.settingsArchiveTransferRow.classList.toggle("hidden", !isAdvanced);
-  elements.settingsArchiveDirectoryRow.classList.toggle("hidden", !isAdvanced);
-  elements.settingsArchiveChooseRow.classList.toggle("hidden", !isAdvanced);
-  elements.settingsArchiveAutoClearRow.classList.toggle("hidden", !isAdvanced);
-  elements.settingsArchiveBasicNote.classList.toggle("hidden", isAdvanced);
-  elements.settingsArchiveAdvancedNote.classList.toggle("hidden", !isAdvanced);
-  elements.settingsArchiveTransferMode.disabled = !isAdvanced;
-  elements.settingsArchiveDirectory.disabled = !isAdvanced;
-  elements.settingsArchiveChooseDirectory.disabled = !isAdvanced;
-  elements.settingsArchiveAutoClearDays.disabled = !isAdvanced;
+  archiveUi.renderSettingsState();
 }
 
 function renderArchiveModalState() {
-  const isAdvanced = elements.archiveSettingsMode.value === "advanced";
-  elements.archiveSettingsTransferRow.classList.toggle("hidden", !isAdvanced);
-  elements.archiveSettingsDirectoryRow.classList.toggle("hidden", !isAdvanced);
-  elements.archiveSettingsChooseRow.classList.toggle("hidden", !isAdvanced);
-  elements.archiveSettingsAutoClearRow.classList.toggle("hidden", !isAdvanced);
-  elements.archiveSettingsBasicNote.classList.toggle("hidden", isAdvanced);
-  elements.archiveSettingsAdvancedNote.classList.toggle("hidden", !isAdvanced);
-  elements.archiveSettingsTransferMode.disabled = !isAdvanced;
-  elements.archiveSettingsDirectory.disabled = !isAdvanced;
-  elements.archiveSettingsChooseDirectory.disabled = !isAdvanced;
-  elements.archiveSettingsAutoClearDays.disabled = !isAdvanced;
-  if (elements.archiveSettingsStatus) {
-    elements.archiveSettingsStatus.classList.toggle("hidden", !isAdvanced);
-  }
+  archiveUi.renderModalState();
 }
 
 function setArchiveModalStatus(message) {
-  if (elements.archiveSettingsStatus) {
-    elements.archiveSettingsStatus.textContent = String(message || "").trim();
-  }
+  archiveUi.setModalStatus(message);
 }
 
 function bindEvents() {
-  on(elements.settingsForm, "submit", onSettingsSubmit);
+  on(elements.settingsForm, "submit", settingsController.submitSettings);
   on(elements.exportBackupButton, "click", onExportBackup);
   on(elements.importBackupButton, "click", onImportBackup);
-  on(elements.testConnectionButton, "click", onTestConnection);
-  on(elements.startOnboardingButton, "click", onStartOnboarding);
-  on(elements.settingsArchiveChooseDirectory, "click", onChooseArchiveDirectory);
+  on(elements.testConnectionButton, "click", settingsController.testConnection);
+  on(elements.startOnboardingButton, "click", settingsController.startOnboarding);
+  on(elements.retestOnboardingButton, "click", settingsController.testConnection);
+  on(elements.refreshOnboardingPagesButton, "click", settingsController.refreshOnboardingPages);
+  on(elements.saveOnboardingPagesButton, "click", settingsController.saveOnboardingSelection);
+  on(elements.onboardingPageList, "change", settingsController.onOnboardingWizardChange);
+  on(elements.settingsArchiveChooseDirectory, "click", archiveController.chooseSettingsDirectory);
   bindArchiveControls();
   on(elements.settingsArchiveMode, "change", renderArchiveSettingsState);
   on(elements.scheduleScreenButton, "click", () => setActiveScreen("schedule"));
   on(elements.metricsScreenButton, "click", () => setActiveScreen("metrics"));
   bindThemeToggle();
   on(elements.commentGeneratorToolbarButton, "click", openCommentGeneratorPanel);
+  on(elements.openCommentGeneratorSettings, "click", openCommentGeneratorPanel);
+  on(elements.commentGeneratorAddBucket, "click", onAddCommentBucket);
+  on(elements.closeCommentGeneratorButton, "click", closeCommentGeneratorPanel);
+  on(elements.commentGeneratorList, "click", onCommentGeneratorListClick);
+  on(elements.commentGeneratorList, "change", onCommentGeneratorListChange);
   on(elements.openSettingsButton, "click", openSettingsModal);
   on(elements.closeSettingsButton, "click", closeSettingsModal);
   on(elements.categoryForm, "submit", onCategorySubmit);
   on(elements.openCategoryWizard, "click", openCategoryModal);
   on(elements.closeCategoryModal, "click", closeCategoryModal);
   on(elements.queueForm, "submit", onQueueSubmit);
-  on(elements.queueCancelButton, "click", resetQueueForm);
+  on(elements.queueCancelButton, "click", () => closeComposerModal());
+  on(elements.closeComposerButton, "click", () => closeComposerModal());
   on(elements.postEditorForm, "submit", onPostEditorSubmit);
   on(elements.postEditorPublish, "click", onPublishEditedPostNow);
   on(elements.closePostEditor, "click", closePostEditor);
@@ -1472,8 +1444,6 @@ function bindEvents() {
   on(elements.metricsRefreshButton, "click", onRefreshMetrics);
   on(elements.metricsPageSelect, "change", onMetricsPageChange);
   on(elements.metricsRangeSelect, "change", onMetricsRangeChange);
-  on(elements.addCommentFieldButton, "click", onAddCommentField);
-  on(elements.addCommentEntryButton, "click", onAddCommentEntry);
   on(elements.closeQueueDrawer, "click", closeQueueDrawer);
   bindCalendarControls();
   on(elements.closeEmojiButton, "click", closeEmojiModal);
@@ -1485,6 +1455,8 @@ function bindEvents() {
 
 function openSettingsModal() {
   elements.settingsModal.classList.remove("hidden");
+  settingsController.loadOnboardingConfig().catch(() => {});
+  settingsController.loadOnboardingDiagnostics().catch(() => {});
 }
 
 function closeSettingsModal() {
@@ -1492,36 +1464,48 @@ function closeSettingsModal() {
 }
 
 function openArchiveSettings() {
-  const archive = getArchiveSettings();
-  elements.archiveSettingsEnabled.checked = archive.enabled;
-  elements.archiveSettingsMode.value = archive.profile;
-  elements.archiveSettingsTransferMode.value = archive.transferMode;
-  elements.archiveSettingsDirectory.value = archive.customDirectory;
-  elements.archiveSettingsAutoClearDays.value = String(archive.autoClearDays || 0);
-  setArchiveModalStatus("Choose a folder for Advanced Archive mode.");
-  renderArchiveModalState();
-  elements.archiveSettingsModal.classList.remove("hidden");
-  requestAnimationFrame(() => {
-    elements.archiveSettingsEnabled?.focus();
-  });
+  archiveUi.openSettings();
 }
 
 function closeArchiveSettingsModal() {
-  elements.archiveSettingsModal.classList.add("hidden");
+  archiveUi.closeSettings();
 }
 
 function openCommentGeneratorPanel() {
-  openSettingsModal();
+  closeSettingsModal();
+  setCommentGeneratorStatus("");
+  elements.commentGeneratorModal?.classList.remove("hidden");
   requestAnimationFrame(() => {
-    elements.commentFieldsList?.scrollIntoView({ behavior: "smooth", block: "start" });
-    elements.newCommentFieldName?.focus();
+    const firstInput = elements.commentGeneratorList?.querySelector("[data-comment-bucket-name]");
+    firstInput?.focus();
   });
+}
+
+function closeCommentGeneratorPanel() {
+  elements.commentGeneratorModal?.classList.add("hidden");
+}
+
+function openQueueComposer(categoryId) {
+  state.activeCategoryId = categoryId || state.activeCategoryId;
+  resetQueueForm();
+  renderFormOptions();
+  renderQueueFormHeader();
+  renderMediaPreview();
+  elements.composerModal?.classList.remove("hidden");
+  requestAnimationFrame(() => {
+    elements.queueText?.focus();
+  });
+}
+
+function closeComposerModal({ reset = true } = {}) {
+  if (reset) {
+    resetQueueForm();
+  }
+  elements.composerModal?.classList.add("hidden");
 }
 
 function openQueueDrawer(categoryId) {
   state.activeCategoryId = categoryId || state.activeCategoryId;
-  renderFormOptions();
-  renderQueueFormHeader();
   renderQueueList();
   elements.queueDrawer.classList.remove("hidden");
 }
@@ -1685,6 +1669,8 @@ function openPostEditor(queueItemId) {
   if (!item) {
     return;
   }
+  closeDayDetailModal();
+  closeQueueDrawer();
   const category = categoryById(item.categoryId);
   state.editingPostId = item.id;
   state.activeCategoryId = item.categoryId;
@@ -1737,194 +1723,6 @@ async function persist() {
   state.data.settings.theme = resolveTheme(state.data.settings.theme);
 }
 
-async function onSettingsSubmit(event) {
-  event.preventDefault();
-  state.data.settings = {
-    ...state.data.settings,
-    systemUserToken: elements.settingsToken.value.trim(),
-    appId: elements.settingsAppId.value.trim(),
-    appSecret: elements.settingsAppSecret.value.trim(),
-    redirectUri: elements.settingsRedirectUri.value.trim(),
-    archive: {
-      enabled: Boolean(elements.settingsArchiveEnabled.checked),
-      profile: elements.settingsArchiveMode.value === "advanced" ? "advanced" : "basic",
-      transferMode: elements.settingsArchiveMode.value === "advanced" && elements.settingsArchiveTransferMode.value === "move" ? "move" : "copy",
-      customDirectory: elements.settingsArchiveMode.value === "advanced" ? elements.settingsArchiveDirectory.value.trim() : "",
-      autoClearDays: elements.settingsArchiveMode.value === "advanced"
-        ? Math.max(0, Number(elements.settingsArchiveAutoClearDays.value) || 0)
-        : 0,
-      lastAutoClearAt: state.data.settings.archive?.lastAutoClearAt || ""
-    }
-  };
-  try {
-    await window.schedulerApi.onboarding.configure({
-      appId: state.data.settings.appId,
-      appSecret: state.data.settings.appSecret,
-      redirectUri: state.data.settings.redirectUri
-    });
-  } catch (error) {
-    elements.connectionStatus.textContent = error?.message || "Onboarding configuration did not persist.";
-  }
-  await persist();
-  await refreshArchiveInfo();
-  syncArchiveInfo(state.archiveInfo);
-  renderArchivePanel();
-  renderPageStatusBanner();
-  elements.connectionStatus.textContent = "Connection settings saved locally.";
-  refreshPageStatuses();
-}
-
-async function onChooseArchiveDirectory() {
-  try {
-    setStatusMessage("Opening Archive folder chooser...");
-    const archiveBridge = getArchiveBridge();
-    if (typeof archiveBridge.selectDirectory !== "function") {
-      throw new Error(`Archive folder chooser is not available in this build. ${describeArchiveBridge()}`);
-    }
-    const result = await archiveBridge.selectDirectory(elements.settingsArchiveDirectory.value.trim());
-    if (result?.error) {
-      setStatusMessage(result.error);
-      return;
-    }
-    if (result?.canceled) {
-      setStatusMessage("Archive folder selection cancelled.");
-      return;
-    }
-    elements.settingsArchiveDirectory.value = result.directory || "";
-    setStatusMessage("Archive folder selected.");
-  } catch (error) {
-    setStatusMessage(error?.message || "Archive folder chooser could not be opened.");
-  }
-}
-
-async function onChooseArchiveDirectoryFromModal() {
-  try {
-    setStatusMessage("Opening Archive folder chooser...");
-    setArchiveModalStatus("Opening Archive folder chooser...");
-    const archiveBridge = getArchiveBridge();
-    if (typeof archiveBridge.selectDirectory !== "function") {
-      throw new Error(`Archive folder chooser is not available in this build. ${describeArchiveBridge()}`);
-    }
-    const result = await archiveBridge.selectDirectory(elements.archiveSettingsDirectory.value.trim());
-    if (result?.error) {
-      setStatusMessage(result.error);
-      setArchiveModalStatus(result.error);
-      return;
-    }
-    if (result?.canceled) {
-      setStatusMessage("Archive folder selection cancelled.");
-      setArchiveModalStatus("Archive folder selection cancelled.");
-      return;
-    }
-    elements.archiveSettingsDirectory.value = result.directory || "";
-    setStatusMessage("Archive folder selected.");
-    setArchiveModalStatus(`Archive folder selected: ${result.directory || ""}`);
-  } catch (error) {
-    setStatusMessage(error?.message || "Archive folder chooser could not be opened.");
-    setArchiveModalStatus(error?.message || "Archive folder chooser could not be opened.");
-  }
-}
-
-async function applyArchiveEnabled(enabled, source = "panel") {
-  const previousEnabled = Boolean(state.data.settings.archive?.enabled);
-  const nextEnabled = Boolean(enabled);
-  if (previousEnabled === nextEnabled && source !== "modal-save") {
-    renderArchivePanel();
-    return;
-  }
-  state.data.settings.archive = {
-    ...getArchiveSettings(),
-    ...state.data.settings.archive,
-    enabled: nextEnabled
-  };
-  state.archiveInfo = {
-    ...state.archiveInfo,
-    enabled: nextEnabled
-  };
-  if (elements.archiveSettingsEnabled) {
-    elements.archiveSettingsEnabled.checked = nextEnabled;
-  }
-  if (elements.settingsArchiveEnabled) {
-    elements.settingsArchiveEnabled.checked = nextEnabled;
-  }
-  renderArchivePanel();
-  renderSettings();
-  try {
-    await persist();
-    await refreshArchiveInfo();
-    renderArchivePanel();
-    setStatusMessage(nextEnabled ? "Archive mode enabled." : "Archive mode disabled.");
-  } catch (error) {
-    state.data.settings.archive = {
-      ...state.data.settings.archive,
-      enabled: previousEnabled
-    };
-    state.archiveInfo = {
-      ...state.archiveInfo,
-      enabled: previousEnabled
-    };
-    if (elements.archiveSettingsEnabled) {
-      elements.archiveSettingsEnabled.checked = previousEnabled;
-    }
-    if (elements.settingsArchiveEnabled) {
-      elements.settingsArchiveEnabled.checked = previousEnabled;
-    }
-    renderArchivePanel();
-    renderSettings();
-    throw error;
-  }
-}
-
-async function onArchiveSettingsEnabledChange() {
-  await applyArchiveEnabled(Boolean(elements.archiveSettingsEnabled?.checked), "modal");
-}
-
-async function onSaveArchiveSettings() {
-  state.data.settings.archive = {
-    ...(state.data.settings.archive || {}),
-    enabled: Boolean(elements.archiveSettingsEnabled.checked),
-    profile: elements.archiveSettingsMode.value === "advanced" ? "advanced" : "basic",
-    transferMode: elements.archiveSettingsMode.value === "advanced" && elements.archiveSettingsTransferMode.value === "move" ? "move" : "copy",
-    customDirectory: elements.archiveSettingsMode.value === "advanced" ? elements.archiveSettingsDirectory.value.trim() : "",
-    autoClearDays: elements.archiveSettingsMode.value === "advanced"
-      ? Math.max(0, Number(elements.archiveSettingsAutoClearDays.value) || 0)
-      : 0,
-    lastAutoClearAt: state.data.settings.archive?.lastAutoClearAt || ""
-  };
-  await persist();
-  await refreshArchiveInfo();
-  renderSettings();
-  render();
-  closeArchiveSettingsModal();
-  setStatusMessage("Archive settings saved.");
-}
-
-async function onToggleArchiveFromSidebar() {
-  await applyArchiveEnabled(!Boolean(state.data.settings.archive?.enabled), "panel");
-}
-
-async function onClearArchive() {
-  const archiveSettings = getArchiveSettings();
-  if (!archiveSettings.enabled) {
-    setStatusMessage("Archive mode is not enabled.");
-    return;
-  }
-  if (!window.confirm("Clear all files from the Archive folder? This will remove archived media files, and any queued posts still pointing at those files may stop working.")) {
-    return;
-  }
-  try {
-    const archiveBridge = getArchiveBridge();
-    if (typeof archiveBridge.clear !== "function") {
-      throw new Error(`Archive clearing is not available in this build. ${describeArchiveBridge()}`);
-    }
-    syncArchiveInfo(await archiveBridge.clear(archiveSettings), true);
-    renderArchivePanel();
-    setStatusMessage("Archive cleared.");
-  } catch (error) {
-    setStatusMessage(error.message || "Archive could not be cleared.");
-  }
-}
-
 async function onToggleTheme() {
   const nextTheme = resolveTheme() === "dark" ? "light" : "dark";
   state.data.settings.theme = nextTheme;
@@ -1972,50 +1770,6 @@ async function onImportBackup() {
     elements.connectionStatus.textContent = `Backup imported from ${result.path}`;
   } catch (error) {
     elements.connectionStatus.textContent = error.message || "Backup import failed.";
-  }
-}
-
-async function onTestConnection() {
-  await persist();
-  elements.connectionStatus.textContent = "Testing Pages...";
-  elements.bannerStatusMessage.textContent = "Testing Pages...";
-  const statusSnapshot = await window.schedulerApi.testAllConnections().catch(() => ({ mode: "" }));
-  await refreshPageStatuses();
-  if (statusSnapshot.mode === "local-only") {
-    const total = state.data.settings.pages.length;
-    elements.connectionStatus.textContent = total
-      ? `${total} configured Page${total === 1 ? "" : "s"} loaded in local-only mode.`
-      : "Local-only mode is active. No Pages are configured yet.";
-    elements.bannerStatusMessage.textContent = "Local-only mode: live Page validation is currently disabled.";
-    return;
-  }
-  const summary = [...state.pageStatuses.values()].filter((item) => item.ok).length;
-  elements.connectionStatus.textContent = `${summary}/${state.data.settings.pages.length} Pages connected.`;
-  elements.bannerStatusMessage.textContent = `${summary}/${state.data.settings.pages.length} Pages connected. Hover a page dot for details.`;
-}
-
-async function onStartOnboarding() {
-  elements.onboardingStatus.textContent = "Running Meta onboarding wizard...";
-  if (!state.data.settings.appId || !state.data.settings.appSecret) {
-    elements.onboardingStatus.textContent = "App ID and App Secret are required before starting onboarding.";
-    return;
-  }
-  try {
-    const payload = {
-      appId: state.data.settings.appId,
-      appSecret: state.data.settings.appSecret,
-      redirectUri: state.data.settings.redirectUri
-    };
-    const result = await window.schedulerApi.onboarding.startWizard(payload);
-    if (result?.ok) {
-      elements.onboardingStatus.textContent = `Onboarding captured ${result.pages?.length || 0} Page(s).`;
-      await refreshPageStatuses();
-      await persist();
-    } else {
-      elements.onboardingStatus.textContent = result?.message || "Onboarding wizard did not complete.";
-    }
-  } catch (error) {
-    elements.onboardingStatus.textContent = error?.message || "Onboarding wizard failed.";
   }
 }
 
@@ -2091,27 +1845,6 @@ async function deleteCategory(categoryId) {
   render();
 }
 
-async function refreshPageStatuses() {
-  try {
-    const { results, pages, mode } = await window.schedulerApi.testAllConnections();
-    state.pageStatuses = new Map(results.map((result) => [result.pageId, result]));
-    if (Array.isArray(pages)) {
-      state.data.settings.pages = pages;
-      if (!state.data.settings.defaultPageId && pages.length > 0) {
-        state.data.settings.defaultPageId = pages[0].id;
-      }
-    }
-    if (mode === "local-only") {
-      elements.bannerStatusMessage.textContent = "Local-only mode: live Page validation is currently disabled.";
-    }
-  } catch {
-    state.pageStatuses = new Map();
-    elements.bannerStatusMessage.textContent = "Connection test could not run.";
-  }
-  renderPageStatusBanner();
-  render();
-}
-
 async function loadMetrics() {
   if (!state.metrics.selectedPageId) {
     state.metrics.error = "Add and connect a Page first.";
@@ -2183,7 +1916,7 @@ async function onPickMedia() {
   state.frameSourcePath = result.path;
   state.draftMediaPath = result.path;
   if (result.archiveInfo) {
-    syncArchiveInfo(result.archiveInfo, true);
+    archiveController.syncInfo(result.archiveInfo, true);
     renderArchivePanel();
   }
   state.framePreviewPath = "";
@@ -2203,7 +1936,7 @@ async function onPickEditorMedia() {
   state.editorFrameSourcePath = result.path;
   state.editorMediaPath = result.path;
   if (result.archiveInfo) {
-    syncArchiveInfo(result.archiveInfo, true);
+    archiveController.syncInfo(result.archiveInfo, true);
     renderArchivePanel();
   }
   state.editorFramePreviewPath = "";
@@ -2254,7 +1987,7 @@ async function onQueueSubmit(event) {
     return;
   }
   try {
-    if (elements.queueUseFrame.checked && state.frameSettings.profileId && isImagePath(state.frameSourcePath || state.draftMediaPath)) {
+    if (elements.queueUseFrame.checked && isImagePath(state.frameSourcePath || state.draftMediaPath)) {
       await applyFrameRecipeToTarget("composer");
     }
 
@@ -2301,6 +2034,7 @@ async function onQueueSubmit(event) {
 
     await persist();
     resetQueueForm();
+    closeComposerModal({ reset: false });
     render();
     setStatusMessage(existing ? "Queue item updated." : `Queue item added to ${activeCategory.name}.`);
   } catch (error) {
@@ -2331,11 +2065,15 @@ async function publishQueueItemNow(queueItemId) {
 function setViewMode(mode) {
   const anchorDate = resolveCalendarAnchorDate();
   state.viewMode = mode;
+  state.data.settings.calendarViewMode = mode;
   state.selectedDate = toDateKey(anchorDate);
   state.visibleDate = mode === "month"
     ? startOfMonth(anchorDate)
     : startOfWeek(anchorDate);
   renderScheduler();
+  persist().catch((error) => {
+    console.error("Failed to persist calendar view mode", error);
+  });
 }
 
 function shiftRange(step) {
@@ -2385,7 +2123,7 @@ async function openFrameMakerPanel() {
   }
   state.frameSettings = { ...(state.frameSettings || defaultFrameSettings()) };
   elements.frameStatus.textContent =
-    "Frame Maker workspace open. Adjust the builder controls and the preview will update automatically.";
+    "Frame Maker workspace open. Adjust the recipe rails, then click Generate Preview.";
   syncFrameControls();
   elements.frameModal.classList.remove("hidden");
 }
@@ -2426,85 +2164,86 @@ async function loadFrameMakerResources() {
     state.frameMakerCornerIcons = [];
   }
   try {
-    state.frameMakerProfiles = typeof frameMaker.getProfiles === "function" ? await frameMaker.getProfiles() : [];
+  state.frameMakerProfiles = typeof frameMaker.getProfiles === "function" ? await frameMaker.getProfiles() : [];
   } catch {
     state.frameMakerProfiles = [];
   }
   if (frameConfig) {
+    const selectedPatternNames = Array.isArray(state.frameSettings.selectedPatternNames) && state.frameSettings.selectedPatternNames.length
+      ? state.frameSettings.selectedPatternNames
+      : Array.isArray(frameConfig.workingSettings?.selectedPatternNames) && frameConfig.workingSettings.selectedPatternNames.length
+        ? frameConfig.workingSettings.selectedPatternNames
+        : [state.frameSettings.pattern_mode || frameConfig.selectedPattern || defaultFrameSettings().pattern_mode];
     state.frameSettings = {
       ...defaultFrameSettings(),
       ...(frameConfig.workingSettings || {}),
       ...state.frameSettings,
       builderMode: state.frameSettings.builderMode || frameConfig.builderMode || "basic",
-      pattern_mode: FRAME_PATTERN_ALIASES[state.frameSettings.pattern_mode || frameConfig.selectedPattern] || state.frameSettings.pattern_mode || frameConfig.selectedPattern || defaultFrameSettings().pattern_mode,
-      backgroundAssetId: state.frameSettings.backgroundAssetId || frameConfig.selectedBackgroundId || "",
-      frameAssetId: state.frameSettings.frameAssetId || frameConfig.selectedFrameId || "",
+      selectedPatternNames,
+      pattern_mode: FRAME_PATTERN_ALIASES[selectedPatternNames[0] || state.frameSettings.pattern_mode || frameConfig.selectedPattern] || state.frameSettings.pattern_mode || frameConfig.selectedPattern || defaultFrameSettings().pattern_mode,
+      backgroundAssetId: "",
+      frameAssetId: "",
       cornerAssetId: state.frameSettings.cornerAssetId || frameConfig.selectedCornerIconId || "",
       profileId: state.frameSettings.profileId || frameConfig.selectedProfileId || ""
     };
   }
-  if (!state.frameSettings.pattern_mode) {
-    state.frameSettings.pattern_mode = state.frameMakerPatterns[0]?.name || "circles";
-  }
-  if (!state.frameSettings.backgroundAssetId && state.frameMakerBackgrounds.length) {
-    state.frameSettings.backgroundAssetId = state.frameMakerBackgrounds[0].id;
-  }
-  if (!state.frameSettings.frameAssetId && state.frameMakerFrames.length) {
-    state.frameSettings.frameAssetId = state.frameMakerFrames[0].id;
-  }
+  const patternSelection = resolveFramePatternSelection(state.frameSettings);
+  state.frameSettings.selectedPatternNames = patternSelection.selectedPatternNames;
+  state.frameSettings.pattern_mode = patternSelection.primaryPattern;
   if (!state.frameSettings.cornerAssetId && state.frameMakerCornerIcons.length) {
     state.frameSettings.cornerAssetId = state.frameMakerCornerIcons[0].id;
   }
   renderFramePatternOptions();
   renderFramePaletteOptions();
-  renderFrameGraphicOptions("background");
-  renderFrameGraphicOptions("frame");
   renderFrameGraphicOptions("corner");
   renderFrameProfileOptions();
   renderFrameBuilderState();
 }
 
 function renderFramePatternOptions() {
-  const select = elements.framePattern;
-  if (!select) {
-    return;
-  }
-  select.innerHTML = "";
   const patterns = getFramePatternLibrary();
-  patterns.forEach((pattern) => {
-    const option = document.createElement("option");
-    option.value = pattern.name;
-    option.textContent = formatFramePatternLabel(pattern.name, Boolean(pattern.locked));
-    option.title = pattern.description || "";
-    select.appendChild(option);
-  });
-  const currentPattern = FRAME_PATTERN_ALIASES[state.frameSettings.pattern_mode] || state.frameSettings.pattern_mode;
-  const patternValue = patterns.some((pattern) => pattern.name === currentPattern)
-    ? currentPattern
-    : patterns[0].name;
-  select.value = patternValue;
-  state.frameSettings.pattern_mode = patternValue;
-  FRAME_PATTERN_FAMILIES.forEach((family) => {
-    const familySelect = getFramePatternFamilySelect(family.key);
-    if (!familySelect) {
-      return;
-    }
-    familySelect.innerHTML = "";
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = `No ${family.label} pattern`;
-    familySelect.appendChild(placeholder);
-    patterns
-      .filter((pattern) => pattern.family === family.key)
-      .forEach((pattern) => {
-        const option = document.createElement("option");
-        option.value = pattern.name;
-        option.textContent = formatFramePatternLabel(pattern.name, Boolean(pattern.locked));
-        option.title = pattern.description || "";
-        familySelect.appendChild(option);
+  const selection = resolveFramePatternSelection(state.frameSettings);
+  if (elements.framePattern) {
+    elements.framePattern.innerHTML = "";
+    patterns.forEach((pattern) => {
+      const option = document.createElement("option");
+      option.value = pattern.name;
+      option.textContent = formatFramePatternLabel(pattern.name, Boolean(pattern.locked));
+      option.title = pattern.description || "";
+      elements.framePattern.appendChild(option);
+    });
+  }
+  if (elements.framePatternGroups) {
+    elements.framePatternGroups.innerHTML = "";
+    FRAME_PATTERN_FAMILIES.forEach((family) => {
+      const familyPatterns = patterns.filter((pattern) => pattern.family === family.key);
+      if (!familyPatterns.length) {
+        return;
+      }
+      const group = document.createElement("section");
+      group.className = "frame-pattern-group";
+      const title = document.createElement("div");
+      title.className = "frame-pattern-group-title";
+      title.textContent = family.label;
+      group.appendChild(title);
+      const buttonGrid = document.createElement("div");
+      buttonGrid.className = "frame-pattern-button-grid";
+      familyPatterns.forEach((pattern) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "frame-pattern-button";
+        button.dataset.framePatternName = pattern.name;
+        button.textContent = formatFramePatternLabel(pattern.name, Boolean(pattern.locked));
+        button.title = pattern.description || "";
+        buttonGrid.appendChild(button);
       });
-  });
-  syncVisibleFramePatternSelectors(patternValue);
+      group.appendChild(buttonGrid);
+      elements.framePatternGroups.appendChild(group);
+    });
+  }
+  state.frameSettings.selectedPatternNames = selection.selectedPatternNames;
+  state.frameSettings.pattern_mode = selection.primaryPattern;
+  syncVisibleFramePatternControls(state.frameSettings);
 }
 
 function renderFramePaletteOptions() {
@@ -2573,7 +2312,7 @@ function renderFrameProfileOptions() {
   select.innerHTML = "";
   const noneOption = document.createElement("option");
   noneOption.value = "";
-  noneOption.textContent = "Current working settings";
+  noneOption.textContent = "Current working recipe";
   select.appendChild(noneOption);
   state.frameMakerProfiles.forEach((profile) => {
     const option = document.createElement("option");
@@ -2629,49 +2368,14 @@ function settingsFromFrameProfile(profileId, fallbackSettings = {}) {
 }
 
 function renderFrameBuilderState() {
-  if (elements.frameAdvancedSection) {
-    elements.frameAdvancedSection.classList.remove("hidden");
-  }
   if (elements.frameBuilderHelp) {
-    elements.frameBuilderHelp.textContent = state.frameSettings.jitterEnabled
-      ? "Use the frame recipe controls below and the preview will update live as you change them. Jitter is on, so each generated image gets a mild variation."
-      : "Use the generated frame controls below and the preview will update live as you change them.";
+    elements.frameBuilderHelp.textContent = "Build a frame recipe with three linked color slots. Each run picks one of your selected patterns.";
   }
   const borderDisabled = (elements.frameBorderMode?.value || state.frameSettings.borderMode) === "none";
-  if (elements.frameBorderWidth) {
-    elements.frameBorderWidth.disabled = borderDisabled;
-  }
-  if (elements.frameBorderColor) {
-    elements.frameBorderColor.disabled = borderDisabled;
-  }
-  if (elements.frameBorderColorPicker) {
-    elements.frameBorderColorPicker.disabled = borderDisabled;
-  }
-  const backgroundDisabled = (elements.frameBackgroundBand?.value || state.frameSettings.backgroundBand) === "none";
-  if (elements.frameBackgroundColor) {
-    elements.frameBackgroundColor.disabled = backgroundDisabled;
-  }
-  if (elements.frameBackgroundColorPicker) {
-    elements.frameBackgroundColorPicker.disabled = backgroundDisabled;
-  }
-  if (elements.framePatternColor) {
-    elements.framePatternColor.disabled = backgroundDisabled;
-  }
-  if (elements.framePatternColorPicker) {
-    elements.framePatternColorPicker.disabled = backgroundDisabled;
-  }
-  const usesSecondaryColor = framePatternUsesSecondaryColor(elements.framePattern?.value || state.frameSettings.pattern_mode);
-  if (elements.framePatternColorSecondaryRow) {
-    elements.framePatternColorSecondaryRow.classList.toggle("hidden", !usesSecondaryColor);
-  }
-  if (elements.framePatternColorSecondary) {
-    elements.framePatternColorSecondary.disabled = backgroundDisabled || !usesSecondaryColor;
-  }
-  if (elements.framePatternColorSecondaryPicker) {
-    elements.framePatternColorSecondaryPicker.disabled = backgroundDisabled || !usesSecondaryColor;
-  }
-  if (elements.frameIconPlacement && backgroundDisabled && elements.frameIconPlacement.value !== "all-in") {
-    elements.frameIconPlacement.value = "all-in";
+  if (elements.frameBorderToggle) {
+    elements.frameBorderToggle.textContent = borderDisabled ? "Border Off" : "Border On";
+    elements.frameBorderToggle.classList.toggle("is-soft-danger", borderDisabled);
+    elements.frameBorderToggle.classList.toggle("is-soft-enabled", !borderDisabled);
   }
 }
 
@@ -2711,63 +2415,175 @@ function normalizeHexColor(value, fallback = "#000000") {
   return fallback;
 }
 
-function framePatternUsesSecondaryColor(patternName) {
-  const normalizedPattern = FRAME_PATTERN_ALIASES[patternName] || patternName || "";
-  return normalizedPattern === "top-to-bottom-gradient" || normalizedPattern === "side-to-side-gradient";
-}
-
 function randomHexColor() {
   const bytes = Array.from({ length: 3 }, () => Math.floor(Math.random() * 256));
   return `#${bytes.map((value) => value.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
 }
 
-function syncFrameColorInputs() {
-  const borderColor = normalizeHexColor(
-    elements.frameBorderColor?.matches(":focus") ? elements.frameBorderColor.value : elements.frameBorderColorPicker?.value || elements.frameBorderColor?.value,
-    state.frameSettings.borderColor || "#2F6BFF"
-  );
-  const backgroundColor = normalizeHexColor(
-    elements.frameBackgroundColor?.matches(":focus") ? elements.frameBackgroundColor.value : elements.frameBackgroundColorPicker?.value || elements.frameBackgroundColor?.value,
-    state.frameSettings.backgroundColor || "#F6F4EF"
-  );
-  const patternColor = normalizeHexColor(
-    elements.framePatternColor?.matches(":focus") ? elements.framePatternColor.value : elements.framePatternColorPicker?.value || elements.framePatternColor?.value,
-    state.frameSettings.patternColor || "#1E3A8A"
-  );
-  const patternColorSecondary = normalizeHexColor(
-    elements.framePatternColorSecondary?.matches(":focus")
-      ? elements.framePatternColorSecondary.value
-      : elements.framePatternColorSecondaryPicker?.value || elements.framePatternColorSecondary?.value,
-    state.frameSettings.patternColorSecondary || "#60A5FA"
-  );
-  if (elements.frameBorderColor) {
-    elements.frameBorderColor.value = borderColor;
+function framePatternUsesGradient(patternName) {
+  const normalizedPattern = FRAME_PATTERN_ALIASES[patternName] || patternName || "";
+  return normalizedPattern === "top-to-bottom-gradient" || normalizedPattern === "side-to-side-gradient";
+}
+
+function resolveExecutedFramePatterns(settings = {}, seedInput = "") {
+  const selection = resolveFramePatternSelection(settings);
+  const random = createFrameRecipeRandom([
+    seedInput,
+    selection.selectedPatternNames.join(",")
+  ].join("|"));
+  return [selection.selectedPatternNames[Math.floor(random() * selection.selectedPatternNames.length)] || selection.primaryPattern];
+}
+
+function createFrameRecipeRandom(seedInput) {
+  let seed = 0;
+  const source = String(seedInput || "omlette-frame-recipe");
+  for (let index = 0; index < source.length; index += 1) {
+    seed = (seed * 31 + source.charCodeAt(index)) >>> 0;
   }
-  if (elements.frameBorderColorPicker) {
-    elements.frameBorderColorPicker.value = borderColor;
+  if (seed === 0) {
+    seed = 0x12345678;
   }
-  if (elements.frameBackgroundColor) {
-    elements.frameBackgroundColor.value = backgroundColor;
+  return () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+}
+
+function createFrameRecipeShuffleSeed() {
+  if (typeof crypto?.randomUUID === "function") {
+    return crypto.randomUUID();
   }
-  if (elements.frameBackgroundColorPicker) {
-    elements.frameBackgroundColorPicker.value = backgroundColor;
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function clampFrameBorderWidth(value, fallback = defaultFrameSettings().border_width) {
+  return Math.max(10, Math.min(25, Number(value) || fallback));
+}
+
+function resolveFrameBackgroundMultiplier(backgroundBand, borderWidth) {
+  const safeBorderWidth = clampFrameBorderWidth(borderWidth);
+  const ratio = Math.max(0, Number(backgroundBand) || 0) / safeBorderWidth;
+  return FRAME_BACKGROUND_BAND_MULTIPLIERS.reduce((closest, candidate) => (
+    Math.abs(candidate - ratio) < Math.abs(closest - ratio) ? candidate : closest
+  ), FRAME_BACKGROUND_BAND_MULTIPLIERS[0]);
+}
+
+function currentFrameBackgroundMultiplier() {
+  const activeButton = elements.frameBackgroundBandOptions.find((button) => button.classList.contains("is-active"));
+  if (activeButton) {
+    return Number(activeButton.dataset.frameBackgroundMultiplier) || FRAME_BACKGROUND_BAND_MULTIPLIERS[0];
   }
-  if (elements.framePatternColor) {
-    elements.framePatternColor.value = patternColor;
-  }
-  if (elements.framePatternColorPicker) {
-    elements.framePatternColorPicker.value = patternColor;
-  }
-  if (elements.framePatternColorSecondary) {
-    elements.framePatternColorSecondary.value = patternColorSecondary;
-  }
-  if (elements.framePatternColorSecondaryPicker) {
-    elements.framePatternColorSecondaryPicker.value = patternColorSecondary;
+  return resolveFrameBackgroundMultiplier(state.frameSettings.backgroundBand, state.frameSettings.border_width);
+}
+
+function sanitizeFrameRecipeColors(values = [], fallback = []) {
+  return FRAME_RECIPE_SLOT_NUMBERS.map((_, index) => normalizeHexColor(values[index], fallback[index] || "#000000"));
+}
+
+function resolveLinkedFrameRecipeColors(settings = {}, defaults = defaultFrameSettings()) {
+  const groups = [
+    sanitizeFrameRecipeColors(settings.borderColors, defaults.borderColors),
+    sanitizeFrameRecipeColors(settings.backgroundColors, defaults.backgroundColors),
+    sanitizeFrameRecipeColors(settings.patternColors, defaults.patternColors)
+  ];
+  const uniqueColors = [];
+  groups.flat().forEach((color) => {
+    if (!uniqueColors.includes(color)) {
+      uniqueColors.push(color);
+    }
+  });
+  return FRAME_RECIPE_SLOT_NUMBERS.map((_, index) => uniqueColors[index] || defaults.borderColors[index] || "#000000");
+}
+
+function syncRecipeColorControls(inputs = [], pickers = [], colors = []) {
+  colors.forEach((color, index) => {
+    if (inputs[index]) {
+      inputs[index].value = color;
+    }
+    if (pickers[index]) {
+      pickers[index].value = color;
+    }
+  });
+}
+
+function collectRecipeColors(inputs = [], pickers = [], currentColors = [], fallbackColors = []) {
+  return FRAME_RECIPE_SLOT_NUMBERS.map((_, index) => {
+    const input = inputs[index];
+    const picker = pickers[index];
+    const fallback = currentColors[index] || fallbackColors[index] || "#000000";
+    const nextColor = input?.matches(":focus")
+      ? input.value
+      : picker?.value || input?.value || fallback;
+    return normalizeHexColor(nextColor, fallback);
+  });
+}
+
+function syncFrameBorderWidthLabel(value) {
+  if (elements.frameBorderWidthValue) {
+    elements.frameBorderWidthValue.textContent = `${String(value)} px`;
   }
 }
 
+function syncFrameBackgroundControls(multiplier, borderWidth) {
+  elements.frameBackgroundBandOptions.forEach((button) => {
+    const buttonMultiplier = Number(button.dataset.frameBackgroundMultiplier) || FRAME_BACKGROUND_BAND_MULTIPLIERS[0];
+    const isActive = buttonMultiplier === multiplier;
+    button.classList.toggle("is-active", isActive);
+    button.setAttribute("aria-pressed", isActive ? "true" : "false");
+  });
+  if (elements.frameBackgroundBandValue) {
+    elements.frameBackgroundBandValue.textContent = `${multiplier}x the border width (${multiplier * borderWidth} px)`;
+  }
+}
+
+function setFramePreviewPendingStatus(message = "Recipe updated. Click Generate Preview to refresh the preview.") {
+  if (elements.frameStatus) {
+    elements.frameStatus.textContent = message;
+  }
+}
+
+function resolvePreviewFrameRecipe(settings = {}) {
+  const defaults = defaultFrameSettings();
+  const borderColors = sanitizeFrameRecipeColors(settings.borderColors, defaults.borderColors);
+  const backgroundColors = sanitizeFrameRecipeColors(settings.backgroundColors, defaults.backgroundColors);
+  const patternColors = sanitizeFrameRecipeColors(settings.patternColors, defaults.patternColors);
+  const seedInput = [
+    settings.pattern_mode,
+    normalizeSelectedFramePatternNames(settings.selectedPatternNames || [settings.pattern_mode]).join(","),
+    settings.borderMode,
+    settings.recipeShuffleSeed,
+    settings.backgroundBand,
+    settings.border_width,
+    settings.patternDensity,
+    borderColors.join(","),
+    backgroundColors.join(","),
+    patternColors.join(",")
+  ].join("|");
+  const random = createFrameRecipeRandom(seedInput);
+  const executedPatterns = resolveExecutedFramePatterns(settings, seedInput);
+  const pickIndex = (indices, colors, usedColors = new Set()) => {
+    const preferred = indices.filter((index) => !usedColors.has(colors[index]));
+    const pool = preferred.length ? preferred : indices;
+    return pool[Math.floor(random() * pool.length)];
+  };
+  const indices = [0, 1, 2];
+  const borderIndex = pickIndex(indices, borderColors);
+  const usedColors = new Set([borderColors[borderIndex]]);
+  const backgroundIndex = pickIndex(indices.filter((index) => index !== borderIndex), backgroundColors, usedColors);
+  usedColors.add(backgroundColors[backgroundIndex]);
+  const patternIndex = pickIndex(indices.filter((index) => index !== borderIndex && index !== backgroundIndex), patternColors, usedColors);
+  const usesGradient = executedPatterns.some((patternName) => framePatternUsesGradient(patternName));
+  return {
+    executedPatterns,
+    backgroundColor: backgroundColors[backgroundIndex],
+    borderColor: borderColors[borderIndex],
+    patternColor: patternColors[patternIndex],
+    patternGradientColor: usesGradient ? backgroundColors[backgroundIndex] : patternColors[patternIndex]
+  };
+}
+
 function backgroundBandPixels(value) {
-  return Math.max(0, Math.min(120, Number(value) || 0));
+  return Math.max(0, Math.min(125, Number(value) || 0));
 }
 
 function drawPatternOverlay(context, width, height, pattern, patternColor, density = 52) {
@@ -2823,6 +2639,45 @@ function drawPatternOverlay(context, width, height, pattern, patternColor, densi
     for (let row = 0; row < height / tileSize + 1; row += 1) {
       for (let column = row % 2; column < width / tileSize + 1; column += 2) {
         context.fillRect(column * tileSize, row * tileSize, tileSize, tileSize);
+      }
+    }
+    return;
+  }
+  if (normalizedPattern === "lattice") {
+    const tile = Math.max(20, 56 - normalizedDensity * 0.26);
+    context.lineWidth = Math.max(2, 7 - normalizedDensity * 0.04);
+    for (let y = -tile; y < height + tile * 2; y += tile * 2) {
+      for (let x = -tile; x < width + tile * 2; x += tile * 2) {
+        context.beginPath();
+        context.moveTo(x + tile, y);
+        context.lineTo(x + tile * 2, y + tile);
+        context.lineTo(x + tile, y + tile * 2);
+        context.lineTo(x, y + tile);
+        context.closePath();
+        context.stroke();
+      }
+    }
+    return;
+  }
+  if (normalizedPattern === "hexagons") {
+    const tile = Math.max(18, 42 - normalizedDensity * 0.18);
+    const hexWidth = tile * 1.7;
+    const hexHeight = tile * 1.5;
+    context.lineWidth = Math.max(2, 6 - normalizedDensity * 0.03);
+    for (let row = 0; row < height / hexHeight + 2; row += 1) {
+      const offset = row % 2 === 0 ? 0 : hexWidth / 2;
+      for (let x = -hexWidth; x < width + hexWidth; x += hexWidth) {
+        const centerX = x + offset;
+        const centerY = row * hexHeight;
+        context.beginPath();
+        context.moveTo(centerX - hexWidth * 0.25, centerY - hexHeight * 0.5);
+        context.lineTo(centerX + hexWidth * 0.25, centerY - hexHeight * 0.5);
+        context.lineTo(centerX + hexWidth * 0.5, centerY);
+        context.lineTo(centerX + hexWidth * 0.25, centerY + hexHeight * 0.5);
+        context.lineTo(centerX - hexWidth * 0.25, centerY + hexHeight * 0.5);
+        context.lineTo(centerX - hexWidth * 0.5, centerY);
+        context.closePath();
+        context.stroke();
       }
     }
     return;
@@ -2914,9 +2769,81 @@ function drawPatternOverlay(context, width, height, pattern, patternColor, densi
     }
     return;
   }
+  if (normalizedPattern === "confetti") {
+    const count = Math.max(50, normalizedDensity * 2);
+    for (let index = 0; index < count; index += 1) {
+      const x = ((index * 47) % 1000) / 1000 * width;
+      const y = ((index * 89) % 1000) / 1000 * height;
+      const bitWidth = Math.max(3, 8 - normalizedDensity * 0.02 + (index % 3));
+      const bitHeight = Math.max(6, 12 - normalizedDensity * 0.04 + (index % 4));
+      context.save();
+      context.globalAlpha = 0.26 + ((index % 4) * 0.14);
+      context.translate(x, y);
+      context.rotate(((index * 31) % 360) * Math.PI / 180);
+      context.fillRect(-bitWidth / 2, -bitHeight / 2, bitWidth, bitHeight);
+      context.restore();
+    }
+    context.globalAlpha = 1;
+    return;
+  }
+  if (normalizedPattern === "zig-zag") {
+    const step = Math.max(18, 54 - normalizedDensity * 0.24);
+    const amplitude = Math.max(8, step * 0.34);
+    context.lineWidth = Math.max(2, 6 - normalizedDensity * 0.03);
+    for (let y = 0; y < height + step; y += step) {
+      context.beginPath();
+      for (let x = -step; x <= width + step * 2; x += step) {
+        if (x === -step) {
+          context.moveTo(x, y + step);
+        }
+        context.lineTo(x + step * 0.5, y + step - amplitude);
+        context.lineTo(x + step, y + step);
+      }
+      context.stroke();
+    }
+    return;
+  }
+  if (normalizedPattern === "wave-lines") {
+    const step = Math.max(20, 64 - normalizedDensity * 0.28);
+    const amplitude = Math.max(6, step * 0.22);
+    context.lineWidth = Math.max(2, 6 - normalizedDensity * 0.03);
+    for (let y = step / 2; y < height + step; y += step) {
+      context.beginPath();
+      context.moveTo(0, y);
+      for (let x = 0; x < width + step * 2; x += step * 2) {
+        context.bezierCurveTo(
+          x + step * 0.4,
+          y - amplitude,
+          x + step * 0.9,
+          y - amplitude,
+          x + step,
+          y
+        );
+        context.bezierCurveTo(
+          x + step * 1.4,
+          y + amplitude,
+          x + step * 1.9,
+          y + amplitude,
+          x + step * 2,
+          y
+        );
+      }
+      context.stroke();
+    }
+    return;
+  }
   for (let y = spacing / 2; y < height + spacing; y += spacing) {
     for (let x = spacing / 2; x < width + spacing; x += spacing) {
-      if (normalizedPattern === "squares") {
+      if (normalizedPattern === "grid-dots") {
+        context.beginPath();
+        context.arc(x, y, size / 2.3, 0, Math.PI * 2);
+        context.fill();
+        context.globalAlpha = 0.65;
+        context.beginPath();
+        context.arc(x + spacing / 2, y + spacing / 2, size / 3.2, 0, Math.PI * 2);
+        context.fill();
+        context.globalAlpha = 1;
+      } else if (normalizedPattern === "squares") {
         context.fillRect(x - size / 2, y - size / 2, size, size);
       } else if (normalizedPattern === "triangles") {
         context.beginPath();
@@ -2927,10 +2854,19 @@ function drawPatternOverlay(context, width, height, pattern, patternColor, densi
         context.fill();
       } else if (normalizedPattern === "diamonds") {
         drawDiamond(context, x, y, size / 1.35);
+      } else if (normalizedPattern === "plus-signs") {
+        const arm = size * 0.24;
+        const stem = size * 0.78;
+        context.fillRect(x - arm / 2, y - stem / 2, arm, stem);
+        context.fillRect(x - stem / 2, y - arm / 2, stem, arm);
       } else if (normalizedPattern === "hearts") {
         drawHeart(context, x, y - size * 0.4, size * 0.7);
       } else if (normalizedPattern === "stars") {
         drawStar(context, x, y, size * 0.52, size * 0.24);
+      } else if (normalizedPattern === "scallops") {
+        context.beginPath();
+        context.arc(x, y, size * 0.48, Math.PI, 0, false);
+        context.stroke();
       } else {
         context.beginPath();
         context.arc(x, y, size / 2, 0, Math.PI * 2);
@@ -2942,7 +2878,7 @@ function drawPatternOverlay(context, width, height, pattern, patternColor, densi
 
 function drawGradientOverlay(context, width, height, pattern, primaryColor, secondaryColor) {
   const normalizedPattern = FRAME_PATTERN_ALIASES[pattern] || pattern || "";
-  if (!framePatternUsesSecondaryColor(normalizedPattern)) {
+  if (!framePatternUsesGradient(normalizedPattern)) {
     return false;
   }
   const gradient = normalizedPattern === "side-to-side-gradient"
@@ -2955,27 +2891,34 @@ function drawGradientOverlay(context, width, height, pattern, primaryColor, seco
   return true;
 }
 
+function drawFramePatternExecution(context, width, height, patterns = [], patternColor, patternGradientColor, density = 52) {
+  patterns.forEach((patternName) => {
+    if (!drawGradientOverlay(context, width, height, patternName, patternColor, patternGradientColor)) {
+      drawPatternOverlay(context, width, height, patternName, patternColor, density);
+    }
+  });
+}
+
 async function renderGeneratedFramePreview() {
   if (!elements.framePreview) {
     return;
   }
   const settings = collectFrameSettings();
   state.frameSettings = { ...state.frameSettings, ...settings };
-  if (elements.frameBorderWidthValue) {
-    elements.frameBorderWidthValue.textContent = `${settings.border_width} px`;
-  }
+  syncFrameBorderWidthLabel(settings.border_width);
   renderFrameBuilderState();
+  const recipeExecution = resolvePreviewFrameRecipe(settings);
   const canvas = document.createElement("canvas");
   const width = 760;
-  const height = 520;
+  const height = 960;
   canvas.width = width;
   canvas.height = height;
   canvas.className = "frame-preview-canvas";
   const context = canvas.getContext("2d");
   const backgroundBand = backgroundBandPixels(settings.backgroundBand);
-  const borderThickness = settings.borderMode === "none" ? 0 : Math.max(1, Math.min(120, Number(settings.border_width) || 24));
-  const baseWidth = 460;
-  const baseHeight = 300;
+  const borderThickness = settings.borderMode === "none" ? 0 : clampFrameBorderWidth(settings.border_width, 24);
+  const baseWidth = 310;
+  const baseHeight = 500;
   const outerWidth = baseWidth + (backgroundBand + borderThickness) * 2;
   const outerHeight = baseHeight + (backgroundBand + borderThickness) * 2;
   const previewScale = Math.min((width - 80) / outerWidth, (height - 80) / outerHeight, 1);
@@ -2999,30 +2942,42 @@ async function renderGeneratedFramePreview() {
   context.fillRect(0, 0, width, height);
 
   if (backgroundBand > 0) {
-    context.fillStyle = settings.backgroundColor;
+    context.fillStyle = recipeExecution.backgroundColor;
     context.fillRect(outerX, outerY, scaledOuterWidth, scaledOuterHeight);
     context.save();
     context.beginPath();
     context.rect(outerX, outerY, scaledOuterWidth, scaledOuterHeight);
     context.clip();
-    if (!drawGradientOverlay(context, width, height, settings.pattern_mode, settings.patternColor, settings.patternColorSecondary || "#60A5FA")) {
-      drawPatternOverlay(context, width, height, settings.pattern_mode, settings.patternColor, settings.patternDensity);
-    }
+    drawFramePatternExecution(
+      context,
+      width,
+      height,
+      recipeExecution.executedPatterns,
+      recipeExecution.patternColor,
+      recipeExecution.patternGradientColor,
+      settings.patternDensity
+    );
     context.clearRect(borderX, borderY, borderWidth, borderHeight);
-    context.fillStyle = settings.backgroundColor;
+    context.fillStyle = recipeExecution.backgroundColor;
     context.fillRect(outerX, outerY, scaledOuterWidth, scaledOuterHeight);
     context.beginPath();
     context.rect(outerX, outerY, scaledOuterWidth, scaledOuterHeight);
     context.clip();
-    if (!drawGradientOverlay(context, width, height, settings.pattern_mode, settings.patternColor, settings.patternColorSecondary || "#60A5FA")) {
-      drawPatternOverlay(context, width, height, settings.pattern_mode, settings.patternColor, settings.patternDensity);
-    }
+    drawFramePatternExecution(
+      context,
+      width,
+      height,
+      recipeExecution.executedPatterns,
+      recipeExecution.patternColor,
+      recipeExecution.patternGradientColor,
+      settings.patternDensity
+    );
     context.clearRect(borderX, borderY, borderWidth, borderHeight);
     context.restore();
   }
 
   if (borderThickness > 0) {
-    context.fillStyle = settings.borderColor;
+    context.fillStyle = recipeExecution.borderColor;
     context.fillRect(borderX, borderY, borderWidth, borderHeight);
   }
 
@@ -3106,21 +3061,33 @@ async function renderGeneratedFramePreview() {
 
 async function onFramePatternChange(nextPatternName = "") {
   const patternName = FRAME_PATTERN_ALIASES[nextPatternName] || nextPatternName || elements.framePattern.value;
+  const selection = resolveFramePatternSelection(state.frameSettings);
   if (!patternName) {
-    syncVisibleFramePatternSelectors(state.frameSettings.pattern_mode);
+    syncVisibleFramePatternControls(state.frameSettings);
     return;
   }
-  elements.framePattern.value = patternName;
-  syncVisibleFramePatternSelectors(patternName);
-  state.frameSettings.pattern_mode = patternName;
-  renderGeneratedFramePreview();
+  const isSelected = selection.selectedPatternNames.includes(patternName);
+  const selectedPatternNames = isSelected
+    ? (selection.selectedPatternNames.length > 1
+        ? selection.selectedPatternNames.filter((name) => name !== patternName)
+        : selection.selectedPatternNames)
+    : [...selection.selectedPatternNames, patternName];
+  state.frameSettings.selectedPatternNames = normalizeSelectedFramePatternNames(
+    selectedPatternNames,
+    selection.patterns,
+    selection.primaryPattern
+  );
+  state.frameSettings.pattern_mode = state.frameSettings.selectedPatternNames[0];
+  syncVisibleFramePatternControls(state.frameSettings);
+  renderFrameBuilderState();
   schedulePersistFrameSettings();
+  setFramePreviewPendingStatus("Pattern selection updated. Click Generate Preview to refresh the preview.");
   try {
     const frameMaker = getFrameMakerBridge();
     if (typeof frameMaker.setSelectedPattern !== "function") {
       throw new Error("Frame Maker pattern selection is not available in this build.");
     }
-    await frameMaker.setSelectedPattern(patternName);
+    await frameMaker.setSelectedPattern(state.frameSettings.pattern_mode);
   } catch (error) {
     console.error(error);
     elements.frameStatus.textContent = error.message || "Unable to update pattern selection.";
@@ -3131,7 +3098,6 @@ async function onFrameBuilderModeChange() {
   const builderMode = elements.frameBuilderMode.value === "advanced" ? "advanced" : "basic";
   state.frameSettings.builderMode = builderMode;
   renderFrameBuilderState();
-  renderGeneratedFramePreview();
   schedulePersistFrameSettings();
   try {
     const frameMaker = getFrameMakerBridge();
@@ -3151,40 +3117,44 @@ async function onResetFrameSettings() {
   state.frameSettings = defaultFrameSettings();
   syncFrameControls();
   schedulePersistFrameSettings();
-  elements.frameStatus.textContent = "Frame settings reset to the first-load defaults.";
+  elements.frameStatus.textContent = "Frame recipe reset to the first-load defaults.";
 }
 
 async function onRandomizeFrame() {
   const patterns = getFramePatternLibrary();
-  const randomPattern = patterns[Math.floor(Math.random() * patterns.length)]?.name || defaultFrameSettings().pattern_mode;
-  const randomBackgrounds = ["", ...state.frameMakerBackgrounds.map((entry) => entry.id)];
-  const randomFrames = ["", ...state.frameMakerFrames.map((entry) => entry.id)];
   const randomCorners = ["", ...state.frameMakerCornerIcons.map((entry) => entry.id)];
   const pick = (items) => items[Math.floor(Math.random() * items.length)] || "";
+  const shuffledPatternNames = patterns
+    .map((pattern) => pattern.name)
+    .sort(() => Math.random() - 0.5);
+  const selectedPatternNames = shuffledPatternNames.slice(0, Math.max(1, Math.min(3, Math.floor(Math.random() * 3) + 1)));
+  const primaryPattern = selectedPatternNames[0] || defaultFrameSettings().pattern_mode;
+  const linkedColors = FRAME_RECIPE_SLOT_NUMBERS.map(() => randomHexColor());
+  const borderWidth = Math.floor(Math.random() * 16) + 10;
+  const backgroundMultiplier = pick(FRAME_BACKGROUND_BAND_MULTIPLIERS);
   state.frameSettings = {
     ...defaultFrameSettings(),
-    pattern_mode: randomPattern,
-    backgroundBand: Math.floor(Math.random() * 121),
+    selectedPatternNames,
+    pattern_mode: primaryPattern,
+    backgroundBand: borderWidth * backgroundMultiplier,
     borderMode: Math.random() < 0.2 ? "none" : "custom",
-    border_width: Math.floor(Math.random() * 120) + 1,
-    borderColor: randomHexColor(),
-    backgroundColor: randomHexColor(),
-    patternColor: randomHexColor(),
-    patternColorSecondary: randomHexColor(),
+    border_width: borderWidth,
+    borderColors: linkedColors.slice(),
+    backgroundColors: linkedColors.slice(),
+    patternColors: linkedColors.slice(),
     patternDensity: Math.floor(Math.random() * 91) + 10,
-    backgroundAssetId: pick(randomBackgrounds),
-    frameAssetId: pick(randomFrames),
+    backgroundAssetId: "",
+    frameAssetId: "",
     cornerAssetId: pick(randomCorners),
     iconCorner: pick(["top-left", "top-right", "bottom-left", "bottom-right"]),
     iconPlacement: pick(["all-in", "half-overlap", "all-out"]),
     iconScalePercent: Math.floor(Math.random() * 91) + 10,
     iconOpacityPercent: Math.floor(Math.random() * 101),
-    jitterEnabled: Math.random() >= 0.5,
     profileId: ""
   };
   syncFrameControls();
   schedulePersistFrameSettings();
-  elements.frameStatus.textContent = "Random frame generated from the available options.";
+  elements.frameStatus.textContent = "Random frame recipe generated from the available options.";
 }
 
 async function onFramePaletteChange() {
@@ -3359,9 +3329,9 @@ async function onSaveFrameProfile() {
     elements.frameProfileName.value = "";
     renderFrameProfileOptions();
     elements.frameProfile.value = state.frameSettings.profileId;
-    elements.frameStatus.textContent = `Saved frame ${name}.`;
+    elements.frameStatus.textContent = `Saved recipe ${name}.`;
   } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not save frame profile.";
+    elements.frameStatus.textContent = error.message || "Could not save recipe.";
   }
 }
 
@@ -3390,9 +3360,9 @@ async function onFrameProfileChange() {
       throw new Error("Frame Maker profile selection is not available in this build.");
     }
     await frameMaker.setSelectedProfile(profileId);
-    elements.frameStatus.textContent = `Loaded profile ${profile.name}.`;
+    elements.frameStatus.textContent = `Loaded recipe ${profile.name}.`;
   } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not load frame profile.";
+    elements.frameStatus.textContent = error.message || "Could not load recipe.";
   }
 }
 
@@ -3461,18 +3431,28 @@ async function onLockFrameProfile() {
     const profile = state.frameMakerProfiles.find((entry) => entry.id === profileId);
     elements.frameStatus.textContent = `Pinned profile ${profile?.name || "selection"}.`;
   } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not pin frame profile.";
+    elements.frameStatus.textContent = error.message || "Could not pin recipe.";
   }
 }
 
 async function onPreviewFrame() {
   const sourcePath = state.activeMediaTarget === "editor" ? state.editorFrameSourcePath : state.frameSourcePath;
+  const recipeShuffleSeed = createFrameRecipeShuffleSeed();
   if (!sourcePath) {
+    state.frameSettings = {
+      ...collectFrameSettings(),
+      recipeShuffleSeed
+    };
+    renderGeneratedFramePreview();
+    elements.frameStatus.textContent = "Recipe preview generated with a fresh color shuffle.";
     return;
   }
-  state.frameSettings = collectFrameSettings();
+  state.frameSettings = {
+    ...collectFrameSettings(),
+    recipeShuffleSeed
+  };
   schedulePersistFrameSettings();
-  elements.frameStatus.textContent = "Rendering preview...";
+  elements.frameStatus.textContent = "Rendering recipe preview...";
   const result = await window.schedulerApi.previewFrame({
     inputPath: sourcePath,
     settings: state.frameSettings
@@ -3481,11 +3461,13 @@ async function onPreviewFrame() {
     state.editorFramePreviewPath = result.outputPath;
     state.editorFrameSettings = { ...state.frameSettings };
     renderImageInto(elements.framePreview, result.outputPath, "Framed preview");
+    renderEditorMediaPreview();
   } else {
     state.framePreviewPath = result.outputPath;
     renderImageInto(elements.framePreview, result.outputPath, "Framed preview");
+    renderMediaPreview();
   }
-  elements.frameStatus.textContent = `Preview ready (${result.usedPattern}).`;
+  elements.frameStatus.textContent = `Recipe preview ready (${result.usedPattern}).`;
 }
 
 async function onProcessFrame() {
@@ -3495,7 +3477,7 @@ async function onProcessFrame() {
   }
   state.frameSettings = collectFrameSettings();
   schedulePersistFrameSettings();
-  elements.frameStatus.textContent = state.frameSettings.jitterEnabled ? "Applying frame with jitter..." : "Applying frame...";
+  elements.frameStatus.textContent = "Applying frame recipe...";
   const result = await applyFrameRecipeToTarget(state.activeMediaTarget);
   if (state.activeMediaTarget === "editor") {
     state.editorFrameSettings = { ...state.frameSettings };
@@ -3505,9 +3487,7 @@ async function onProcessFrame() {
     renderImageInto(elements.framePreview, result.outputPath, "Framed preview");
     renderMediaPreview();
   }
-  elements.frameStatus.textContent = state.frameSettings.jitterEnabled
-    ? "Frame applied. Jitter variation was used for this generation."
-    : "Frame applied to this item.";
+  elements.frameStatus.textContent = "Frame recipe applied to this item.";
   closeFrameModal();
 }
 
@@ -3521,7 +3501,7 @@ async function onPostEditorSubmit(event) {
   if (!item) {
     return;
   }
-  if (elements.postEditorUseFrame.checked && state.editorFrameSettings?.profileId && isImagePath(state.editorFrameSourcePath || state.editorMediaPath)) {
+  if (elements.postEditorUseFrame.checked && isImagePath(state.editorFrameSourcePath || state.editorMediaPath)) {
     await applyFrameRecipeToTarget("editor");
   }
   const normalizedMedia = normalizeQueueItemMedia({
@@ -3661,15 +3641,18 @@ function render() {
 }
 
 function renderScreenState() {
-  const scheduleActive = state.activeScreen === "schedule";
-  elements.scheduleScreenButton.classList.toggle("is-active", scheduleActive);
-  elements.metricsScreenButton.classList.toggle("is-active", !scheduleActive);
-  document.querySelector(".sidebar").classList.toggle("hidden", !scheduleActive);
-  document.querySelector(".workspace").classList.toggle("hidden", !scheduleActive);
-  elements.metricsScreen.classList.toggle("hidden", scheduleActive);
+  state.activeScreen = "schedule";
+  elements.scheduleScreenButton?.classList.add("is-active");
+  elements.metricsScreenButton?.classList.remove("is-active");
+  document.querySelector(".sidebar")?.classList.remove("hidden");
+  document.querySelector(".workspace")?.classList.remove("hidden");
+  elements.metricsScreen?.classList.add("hidden");
 }
 
 function renderSchedulerHealth() {
+  if (!elements.schedulerStatusMessage) {
+    return;
+  }
   const retrying = state.data.scheduleSlots.filter((slot) => slot.status === "retrying").length;
   const failed = state.data.scheduleSlots.filter((slot) => slot.status === "failed").length;
   const waiting = state.data.scheduleSlots.filter((slot) => slot.status === "awaiting-content").length;
@@ -3825,19 +3808,20 @@ function renderMetricsPostsTable() {
 }
 
 function renderSettings() {
-  elements.settingsToken.value = state.data.settings.systemUserToken || "";
-  elements.settingsAppId.value = state.data.settings.appId || "";
-  elements.settingsAppSecret.value = state.data.settings.appSecret || "";
-  elements.settingsRedirectUri.value = state.data.settings.redirectUri || "";
-  elements.settingsArchiveEnabled.checked = Boolean(state.data.settings.archive?.enabled);
-  elements.settingsArchiveMode.value = state.data.settings.archive?.profile === "advanced" ? "advanced" : "basic";
-  elements.settingsArchiveTransferMode.value = state.data.settings.archive?.transferMode === "move" ? "move" : "copy";
-  elements.settingsArchiveDirectory.value = state.data.settings.archive?.customDirectory || "";
-  elements.settingsArchiveAutoClearDays.value = String(Number(state.data.settings.archive?.autoClearDays) || 0);
+  if (elements.settingsToken) {
+    elements.settingsToken.value = "";
+  }
+  if (elements.settingsAppId) {
+    elements.settingsAppId.value = state.data.settings.appId || "";
+  }
+  if (elements.settingsAppSecret) {
+    elements.settingsAppSecret.value = "";
+  }
+  if (elements.settingsRedirectUri) {
+    elements.settingsRedirectUri.value = state.data.settings.redirectUri || "";
+  }
   renderArchiveSettingsState();
-  elements.onboardingStatus.textContent = state.data.settings.pages?.length
-    ? `${state.data.settings.pages.length} Page(s) connected.`
-    : "Run Meta onboarding to connect Pages.";
+  settingsController.renderOnboardingWizard();
   setSelectOptions(elements.metricsPageSelect, state.data.settings.pages, state.metrics.selectedPageId || state.data.settings.defaultPageId, "Add a Page first");
   state.metrics.selectedPageId = elements.metricsPageSelect.value || "";
   elements.metricsRangeSelect.value = String(state.metrics.rangeDays || 28);
@@ -3845,34 +3829,7 @@ function renderSettings() {
 }
 
 function renderArchivePanel() {
-  const archiveSettings = getArchiveSettings();
-  const archiveInfo = {
-    ...state.archiveInfo,
-    enabled: archiveSettings.enabled,
-    profile: archiveSettings.profile,
-    mode: archiveSettings.transferMode,
-    autoClearDays: archiveSettings.autoClearDays
-  };
-  elements.archiveToggleButton.textContent = archiveSettings.enabled ? "Archive Enabled" : "Enable Archive";
-  elements.archiveToggleButton.classList.toggle("is-enabled", archiveSettings.enabled);
-  elements.archiveClearButton.disabled = !archiveSettings.enabled;
-  if (!archiveSettings.enabled) {
-    elements.archiveModeIndicator.textContent = "Archive inactive";
-    elements.archiveSummary.textContent = "Archive stores working copies of selected media so Omlette can keep posting even if you later reorganize your original image folders.";
-    elements.archiveDirectory.textContent = "Enable Archive to let Omlette keep those working copies in a dedicated Archive folder.";
-    elements.archiveFileCount.textContent = "0 files";
-    elements.archiveSize.textContent = "0 B";
-    return;
-  }
-  elements.archiveModeIndicator.textContent = archiveInfo.profile === "advanced"
-    ? `Archive active | Advanced | ${archiveInfo.mode === "move" ? "Cut and Paste" : "Copy and Paste"}${archiveInfo.autoClearDays > 0 ? ` | Auto-clear ${archiveInfo.autoClearDays}d` : ""}`
-    : "Archive active | Basic";
-  elements.archiveSummary.textContent = archiveInfo.profile === "advanced"
-    ? "Advanced Archive uses your chosen folder and can move files instead of copying them."
-    : "Basic Archive keeps copied working files inside Omlette's own Archive folder.";
-  elements.archiveDirectory.textContent = archiveInfo.directory || "Archive folder will be created on first use.";
-  elements.archiveFileCount.textContent = `${archiveInfo.fileCount || 0} file${archiveInfo.fileCount === 1 ? "" : "s"}`;
-  elements.archiveSize.textContent = formatBytes(archiveInfo.totalBytes || 0);
+  archiveUi.renderPanel();
 }
 
 async function loadCommentFields() {
@@ -3886,67 +3843,167 @@ async function loadCommentFields() {
 }
 
 function renderCommentFields() {
-  if (elements.commentFieldsList) {
-    if (!state.commentFields.length) {
-      elements.commentFieldsList.innerHTML = `<div class="muted">No comment buckets yet.</div>`;
-    } else {
-      elements.commentFieldsList.innerHTML = state.commentFields
-        .map(
-          (field) => `
-            <article class="comment-field-card">
-              <strong>${escapeHtml(field.name)}</strong>
-              <div class="muted">${field.entries.length ? escapeHtml(field.entries.join(" • ")) : "No entries yet."}</div>
-            </article>
-          `
-        )
-        .join("");
-    }
+  if (!elements.commentGeneratorList) {
+    return;
   }
-  if (elements.commentFieldSelect) {
-    elements.commentFieldSelect.innerHTML = "";
-    if (!state.commentFields.length) {
-      elements.commentFieldSelect.innerHTML = `<option value="">Add a field first</option>`;
-      elements.commentFieldSelect.disabled = true;
-    } else {
-      state.commentFields.forEach((field) => {
-        const option = document.createElement("option");
-        option.value = String(field.id);
-        option.textContent = field.name;
-        elements.commentFieldSelect.appendChild(option);
+  if (!state.commentFields.length) {
+    elements.commentGeneratorList.innerHTML = `<div class="card"><div class="muted">No buckets yet. Add Bucket to start building your comment generator.</div></div>`;
+    return;
+  }
+  elements.commentGeneratorList.innerHTML = state.commentFields.map(renderCommentBucketCard).join("");
+}
+
+function renderCommentBucketCard(field) {
+  const includeProbability = Math.max(0, Math.min(100, Number(field?.includeProbability) || 0));
+  const entries = Array.isArray(field?.entries) ? field.entries : [];
+  return `
+    <article class="comment-bucket-card" data-comment-bucket-id="${Number(field.id) || 0}">
+      <div class="comment-bucket-grid">
+        <label class="comment-bucket-name-field">
+          <input type="text" value="${escapeHtml(field.name || "")}" data-comment-bucket-name="${Number(field.id) || 0}" />
+        </label>
+        <div class="comment-bucket-controls">
+          <button class="button button-secondary ${field.alwaysInclude ? "is-enabled" : "is-danger"}" type="button" data-comment-action="toggle-always" data-bucket-id="${Number(field.id) || 0}">
+            Always On
+          </button>
+          <input class="comment-probability-input" type="number" min="0" max="100" step="1" value="${includeProbability}" data-comment-bucket-probability="${Number(field.id) || 0}" />
+          <span class="muted">% of time added to comment</span>
+          <button class="button button-secondary" type="button" data-comment-action="remove-bucket" data-bucket-id="${Number(field.id) || 0}">Delete Bucket</button>
+        </div>
+      </div>
+      <div class="comment-entry-list">
+        ${entries.length ? entries.map((entry) => renderCommentEntryCard(field.id, entry)).join("") : `<div class="muted">No entries yet. Add one below.</div>`}
+      </div>
+      <div class="row compact-row">
+        <button class="button button-secondary" type="button" data-comment-action="add-entry" data-bucket-id="${Number(field.id) || 0}">Add Entry</button>
+      </div>
+    </article>
+  `;
+}
+
+function renderCommentEntryCard(bucketId, entry) {
+  return `
+    <article class="comment-entry-card" data-comment-entry-id="${Number(entry.id) || 0}">
+      <div class="row compact-row">
+        <strong>${escapeHtml(entry.label || "Entry")}</strong>
+        <button class="button button-secondary" type="button" data-comment-action="remove-entry" data-bucket-id="${Number(bucketId) || 0}" data-entry-id="${Number(entry.id) || 0}">Remove Entry</button>
+      </div>
+      <textarea rows="4" placeholder="Your text here" data-comment-entry-text="${Number(bucketId) || 0}:${Number(entry.id) || 0}">${escapeHtml(entry.text || "")}</textarea>
+    </article>
+  `;
+}
+
+function setCommentGeneratorStatus(message) {
+  if (elements.commentGeneratorStatus) {
+    elements.commentGeneratorStatus.textContent = String(message || "").trim() || "Buckets save automatically as you edit them.";
+  }
+}
+
+async function onAddCommentBucket() {
+  try {
+    const created = await window.schedulerApi.commentGenerator.addField("", []);
+    await loadCommentFields();
+    setCommentGeneratorStatus("Bucket added.");
+    requestAnimationFrame(() => {
+      const input = elements.commentGeneratorList?.querySelector(`[data-comment-bucket-name="${Number(created?.id) || 0}"]`);
+      input?.focus();
+      input?.select();
+    });
+  } catch (error) {
+    console.error(error);
+    setCommentGeneratorStatus(error?.message || "Unable to add comment bucket.");
+  }
+}
+
+function parseCommentEntryKey(value) {
+  const [bucketIdRaw, entryIdRaw] = String(value || "").split(":");
+  return {
+    bucketId: Number(bucketIdRaw),
+    entryId: Number(entryIdRaw)
+  };
+}
+
+async function onCommentGeneratorListClick(event) {
+  if (!(event.target instanceof Element)) {
+    return;
+  }
+  const button = event.target.closest("[data-comment-action]");
+  if (!button) {
+    return;
+  }
+  const action = button.dataset.commentAction;
+  const bucketId = Number(button.dataset.bucketId);
+  const entryId = Number(button.dataset.entryId);
+  try {
+    if (action === "toggle-always" && bucketId) {
+      const bucket = state.commentFields.find((entry) => Number(entry.id) === bucketId);
+      const nextAlwaysInclude = !bucket?.alwaysInclude;
+      await window.schedulerApi.commentGenerator.updateField(bucketId, {
+        alwaysInclude: nextAlwaysInclude,
+        includeProbability: nextAlwaysInclude ? 100 : 100
       });
-      elements.commentFieldSelect.disabled = false;
+      await loadCommentFields();
+      setCommentGeneratorStatus(nextAlwaysInclude ? "Bucket set to always on." : "Bucket no longer forced on.");
+      return;
     }
+    if (action === "add-entry" && bucketId) {
+      const created = await window.schedulerApi.commentGenerator.addEntry(bucketId, {});
+      await loadCommentFields();
+      setCommentGeneratorStatus("Entry added.");
+      requestAnimationFrame(() => {
+        const input = elements.commentGeneratorList?.querySelector(`[data-comment-entry-label="${bucketId}:${Number(created?.id) || 0}"]`);
+        input?.focus();
+        input?.select();
+      });
+      return;
+    }
+    if (action === "remove-bucket" && bucketId) {
+      await window.schedulerApi.commentGenerator.removeField(bucketId);
+      await loadCommentFields();
+      setCommentGeneratorStatus("Bucket removed.");
+      return;
+    }
+    if (action === "remove-entry" && bucketId && entryId) {
+      await window.schedulerApi.commentGenerator.removeEntry(bucketId, entryId);
+      await loadCommentFields();
+      setCommentGeneratorStatus("Entry removed.");
+    }
+  } catch (error) {
+    console.error(error);
+    setCommentGeneratorStatus(error?.message || "Comment Generator change failed.");
   }
 }
 
-async function onAddCommentField() {
-  const name = elements.newCommentFieldName.value.trim();
-  if (!name) {
+async function onCommentGeneratorListChange(event) {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) {
     return;
   }
   try {
-    await window.schedulerApi.commentGenerator.addField(name, []);
-    elements.newCommentFieldName.value = "";
-    await loadCommentFields();
+    if (target.matches("[data-comment-bucket-name]")) {
+      const bucketId = Number(target.dataset.commentBucketName);
+      await window.schedulerApi.commentGenerator.updateField(bucketId, { name: target.value });
+      await loadCommentFields();
+      setCommentGeneratorStatus("Bucket name saved.");
+      return;
+    }
+    if (target.matches("[data-comment-bucket-probability]")) {
+      const bucketId = Number(target.dataset.commentBucketProbability);
+      const includeProbability = Math.max(0, Math.min(100, Number(target.value) || 0));
+      await window.schedulerApi.commentGenerator.updateField(bucketId, { includeProbability });
+      await loadCommentFields();
+      setCommentGeneratorStatus(`Bucket include chance set to ${includeProbability}%.`);
+      return;
+    }
+    if (target.matches("[data-comment-entry-text]")) {
+      const { bucketId, entryId } = parseCommentEntryKey(target.dataset.commentEntryText);
+      await window.schedulerApi.commentGenerator.updateEntry(bucketId, entryId, { text: target.value });
+      await loadCommentFields();
+      setCommentGeneratorStatus("Entry text saved.");
+    }
   } catch (error) {
     console.error(error);
-    elements.connectionStatus.textContent = error.message || "Unable to add comment bucket.";
-  }
-}
-
-async function onAddCommentEntry() {
-  const fieldId = Number(elements.commentFieldSelect.value);
-  const entry = elements.newCommentEntry.value.trim();
-  if (!fieldId || !entry) {
-    return;
-  }
-  try {
-    await window.schedulerApi.commentGenerator.addEntry(fieldId, entry);
-    elements.newCommentEntry.value = "";
-    await loadCommentFields();
-  } catch (error) {
-    console.error(error);
-    elements.connectionStatus.textContent = error.message || "Unable to add comment entry.";
+    setCommentGeneratorStatus(error?.message || "Comment Generator change failed.");
   }
 }
 
@@ -3958,24 +4015,54 @@ function applyTheme(themeOverride) {
   document.body.dataset.theme = theme;
   document.documentElement.dataset.theme = theme;
   document.documentElement.style.colorScheme = theme;
-  elements.themeToggleButton.textContent = isDark ? "Light mode" : "Dark mode";
+  if (elements.themeToggleButton) {
+    const nextLabel = isDark ? "Switch to light mode" : "Switch to dark mode";
+    elements.themeToggleButton.textContent = isDark ? "\u2600" : "\u263E";
+    elements.themeToggleButton.setAttribute("aria-label", nextLabel);
+    elements.themeToggleButton.setAttribute("title", nextLabel);
+  }
   state.data.settings.theme = theme;
   writeStoredTheme(theme);
 }
 
 function renderPageStatusBanner() {
+  if (!elements.pageStatusBanner) {
+    return;
+  }
   elements.pageStatusBanner.innerHTML = "";
-  (state.data.settings.pages || []).forEach((page) => {
+  const pages = state.data.settings.pages || [];
+  if (!pages.length) {
+    elements.pageStatusBanner.innerHTML = `<span class="page-status-empty muted">No active Pages</span>`;
+    return;
+  }
+  pages.forEach((page, index) => {
     const status = state.pageStatuses.get(page.id);
-    const badge = document.createElement("div");
+    const isLocalOnly = (status?.message || "").includes("Local-only mode");
+    const statusTone = status?.ok
+      ? (isLocalOnly ? "is-neutral" : "is-green")
+      : status
+        ? "is-red"
+        : "is-neutral";
+    const badge = document.createElement("span");
     badge.className = "page-status-pill";
     badge.innerHTML = `
-      <span class="status-dot ${status?.ok ? "is-green" : status ? "is-red" : "is-neutral"}"></span>
-      <span>${escapeHtml(page.name)}</span>
+      <span class="status-dot ${statusTone}"></span>
+      <span class="page-status-pill-text">${escapeHtml(page.name || `Page ${index + 1}`)}</span>
     `;
-    badge.title = status?.message || "Not tested yet";
+    const detail = status?.message || "Not tested yet";
+    badge.title = `${page.name}: ${detail}`;
+    badge.setAttribute("aria-label", `${page.name}: ${detail}`);
     elements.pageStatusBanner.appendChild(badge);
   });
+}
+
+function startPageStatusRefreshLoop() {
+  if (pageStatusRefreshTimer || typeof window.setInterval !== "function") {
+    return;
+  }
+  pageStatusRefreshTimer = window.setInterval(() => {
+    settingsController.refreshPageStatuses().catch(() => {});
+  }, PAGE_STATUS_REFRESH_INTERVAL_MS);
 }
 
 function renderCategories() {
@@ -3986,7 +4073,6 @@ function renderCategories() {
   }
   state.data.categories.forEach((category) => {
     const queued = state.data.queueItems.filter((item) => item.categoryId === category.id && item.status === "queued").length;
-    const scheduled = state.data.scheduleSlots.filter((slot) => slot.categoryId === category.id && ["scheduled", "awaiting-content"].includes(slot.status)).length;
     const card = document.createElement("article");
     card.className = "category-card";
     if (category.id === state.activeCategoryId) {
@@ -3996,14 +4082,16 @@ function renderCategories() {
       <div class="category-name-row">
         <strong>${escapeHtml(category.name)}</strong>
       </div>
-      <div class="card-actions">
-        <button class="button button-secondary" type="button" data-action="queue">Queue</button>
-        <button class="button button-secondary" type="button" data-action="edit">Edit</button>
-        <button class="button button-secondary" type="button" data-action="delete">Delete</button>
+      <div class="category-primary-actions">
+        <button class="button button-secondary" type="button" data-action="new-post">New Post</button>
+        <button class="button button-secondary" type="button" data-action="queue">See Queue</button>
       </div>
-      <div class="badge-row category-stats">
-        <span class="badge">${queued} queued</span>
-        <span class="badge">${scheduled} slots</span>
+      <div class="category-secondary-actions">
+        <button class="button button-secondary button-small" type="button" data-action="edit">Edit Category</button>
+        <button class="button button-secondary button-small" type="button" data-action="delete">Delete Category</button>
+      </div>
+      <div class="category-queue-summary">
+        ${queued} item${queued === 1 ? "" : "s"} in queue
       </div>
     `;
     card.addEventListener("click", (event) => {
@@ -4013,6 +4101,7 @@ function renderCategories() {
       state.activeCategoryId = category.id;
       render();
     });
+    card.querySelector('[data-action="new-post"]').addEventListener("click", () => openQueueComposer(category.id));
     card.querySelector('[data-action="queue"]').addEventListener("click", () => openQueueDrawer(category.id));
     card.querySelector('[data-action="edit"]').addEventListener("click", () => openCategoryModal(category.id));
     card.querySelector('[data-action="delete"]').addEventListener("click", () => deleteCategory(category.id));
@@ -4038,10 +4127,10 @@ function renderQueueFormHeader() {
   const editing = Boolean(state.editingQueueItemId);
   const activeCategory = state.data.categories.find((category) => category.id === state.activeCategoryId);
   elements.queueTitle.textContent = editing
-    ? `Edit Queue Item${activeCategory ? `: ${activeCategory.name}` : ""}`
-    : `Add Queue Item${activeCategory ? `: ${activeCategory.name}` : ""}`;
+    ? `Edit Post${activeCategory ? `: ${activeCategory.name}` : ""}`
+    : `New Post${activeCategory ? `: ${activeCategory.name}` : ""}`;
   elements.queueSubmitButton.textContent = editing ? "Save changes" : "Add to queue";
-  elements.queueCancelButton.classList.toggle("hidden", !editing);
+  elements.queueCancelButton.classList.remove("hidden");
 }
 
 function renderQueueList() {
@@ -4121,6 +4210,9 @@ function renderMonthView() {
   const todayKey = toDateKey(new Date());
   const projectedAssignments = buildProjectedAssignments();
   elements.rangeTitle.textContent = monthStart.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  if (elements.rangeSubtitle) {
+    elements.rangeSubtitle.textContent = "Month spread";
+  }
   const labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label) => `<div class="calendar-label">${label}</div>`).join("");
   const cells = buildMonthDates(monthStart)
     .map((date) => {
@@ -4152,6 +4244,9 @@ function renderWeekView() {
   const todayKey = toDateKey(new Date());
   const projectedAssignments = buildProjectedAssignments();
   elements.rangeTitle.textContent = `${formatShortDate(weekStart)} - ${formatShortDate(weekEnd)}`;
+  if (elements.rangeSubtitle) {
+    elements.rangeSubtitle.textContent = "Week spread";
+  }
   const days = Array.from({ length: 7 }, (_, index) => addDays(weekStart, index));
   const hours = Array.from({ length: 24 }, (_, index) => index);
   const header = [`<div class="week-head"></div>`, ...days.map((day) => `<button class="week-head ${toDateKey(day) === state.selectedDate ? "is-selected" : ""} ${toDateKey(day) === todayKey ? "is-today" : ""}" data-date="${toDateKey(day)}">${day.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</button>`)].join("");
@@ -4267,16 +4362,17 @@ function bindSchedulerInteractions(container, mode) {
 }
 
 function renderMediaPreview() {
+  const previewPath = state.frameOutputPath || state.framePreviewPath || state.draftMediaPath;
   elements.mediaPath.textContent = state.draftMediaPath || "No file selected";
-  if (!state.draftMediaPath) {
+  if (!previewPath) {
     elements.mediaPreview.innerHTML = `<div class="muted">Attach image or video media when needed.</div>`;
     return;
   }
-  if (isVideoPath(state.draftMediaPath)) {
-    elements.mediaPreview.innerHTML = `<video controls src="${toFileUrl(state.draftMediaPath)}"></video>`;
+  if (isVideoPath(previewPath)) {
+    elements.mediaPreview.innerHTML = `<video controls src="${toFileUrl(previewPath)}"></video>`;
     return;
   }
-  renderImageInto(elements.mediaPreview, state.draftMediaPath, "Selected media");
+  renderImageInto(elements.mediaPreview, previewPath, "Selected media");
 }
 
 function renderEditorMediaPreview() {
@@ -4318,117 +4414,92 @@ function resetQueueForm() {
   renderQueueFormHeader();
 }
 
-function syncFrameControls() {
+function syncFrameControls({ renderPreview = true } = {}) {
+  const defaults = defaultFrameSettings();
+  const borderWidth = clampFrameBorderWidth(state.frameSettings.border_width, defaults.border_width);
+  const backgroundMultiplier = resolveFrameBackgroundMultiplier(state.frameSettings.backgroundBand, borderWidth);
+  const patternSelection = resolveFramePatternSelection(state.frameSettings);
   if (elements.frameBuilderMode) {
-    elements.frameBuilderMode.value = state.frameSettings.builderMode || "basic";
-  }
-  if (elements.frameBackgroundBand) {
-    elements.frameBackgroundBand.value = String(Number(state.frameSettings.backgroundBand) || 56);
+    elements.frameBuilderMode.value = state.frameSettings.builderMode || defaults.builderMode;
   }
   if (elements.frameBorderMode) {
-    elements.frameBorderMode.value = state.frameSettings.borderMode || "custom";
+    elements.frameBorderMode.value = state.frameSettings.borderMode || defaults.borderMode;
   }
-  if (elements.framePattern) {
-    elements.framePattern.value = FRAME_PATTERN_ALIASES[state.frameSettings.pattern_mode] || state.frameSettings.pattern_mode;
-  }
-  syncVisibleFramePatternSelectors(state.frameSettings.pattern_mode);
+  state.frameSettings.selectedPatternNames = patternSelection.selectedPatternNames;
+  state.frameSettings.pattern_mode = patternSelection.primaryPattern;
+  syncVisibleFramePatternControls(state.frameSettings);
   if (elements.frameBorderWidth) {
-    elements.frameBorderWidth.value = String(Number(state.frameSettings.border_width) || 24);
+    elements.frameBorderWidth.value = String(borderWidth);
   }
-  if (elements.frameBorderWidthValue) {
-    elements.frameBorderWidthValue.textContent = `${String(Number(state.frameSettings.border_width) || 24)} px`;
-  }
-  if (elements.frameBorderColor) {
-    elements.frameBorderColor.value = state.frameSettings.borderColor || "#2F6BFF";
-  }
-  if (elements.frameBorderColorPicker) {
-    elements.frameBorderColorPicker.value = state.frameSettings.borderColor || "#2F6BFF";
-  }
-  if (elements.frameBackgroundColor) {
-    elements.frameBackgroundColor.value = state.frameSettings.backgroundColor || "#F6F4EF";
-  }
-  if (elements.frameBackgroundColorPicker) {
-    elements.frameBackgroundColorPicker.value = state.frameSettings.backgroundColor || "#F6F4EF";
-  }
-  if (elements.framePatternColor) {
-    elements.framePatternColor.value = state.frameSettings.patternColor || "#1E3A8A";
-  }
-  if (elements.framePatternColorPicker) {
-    elements.framePatternColorPicker.value = state.frameSettings.patternColor || "#1E3A8A";
-  }
-  if (elements.framePatternColorSecondary) {
-    elements.framePatternColorSecondary.value = state.frameSettings.patternColorSecondary || "#60A5FA";
-  }
-  if (elements.framePatternColorSecondaryPicker) {
-    elements.framePatternColorSecondaryPicker.value = state.frameSettings.patternColorSecondary || "#60A5FA";
-  }
+  syncFrameBorderWidthLabel(borderWidth);
+  syncFrameBackgroundControls(backgroundMultiplier, borderWidth);
+  syncRecipeColorControls(
+    elements.frameRecipeColorInputs,
+    elements.frameRecipeColorPickers,
+    resolveLinkedFrameRecipeColors(state.frameSettings, defaults)
+  );
   if (elements.framePatternDensity) {
-    elements.framePatternDensity.value = String(Number(state.frameSettings.patternDensity) || 52);
-  }
-  syncFrameColorInputs();
-  if (elements.frameBackgroundAsset) {
-    elements.frameBackgroundAsset.value = state.frameSettings.backgroundAssetId || "";
-  }
-  if (elements.frameFrameAsset) {
-    elements.frameFrameAsset.value = state.frameSettings.frameAssetId || "";
+    elements.framePatternDensity.value = String(Number(state.frameSettings.patternDensity) || defaults.patternDensity);
   }
   if (elements.frameCornerAsset) {
     elements.frameCornerAsset.value = state.frameSettings.cornerAssetId || "";
   }
   if (elements.frameIconCorner) {
-    elements.frameIconCorner.value = state.frameSettings.iconCorner || "top-right";
+    elements.frameIconCorner.value = state.frameSettings.iconCorner || defaults.iconCorner;
   }
   if (elements.frameIconPlacement) {
-    elements.frameIconPlacement.value = state.frameSettings.iconPlacement || "half-overlap";
+    elements.frameIconPlacement.value = state.frameSettings.iconPlacement || defaults.iconPlacement;
   }
   if (elements.frameIconScale) {
-    elements.frameIconScale.value = String(Number(state.frameSettings.iconScalePercent) || 34);
+    elements.frameIconScale.value = String(Number(state.frameSettings.iconScalePercent) || defaults.iconScalePercent);
   }
   if (elements.frameIconOpacity) {
-    elements.frameIconOpacity.value = String(Number(state.frameSettings.iconOpacityPercent) || 100);
-  }
-  if (elements.frameJitterEnabled) {
-    elements.frameJitterEnabled.checked = Boolean(state.frameSettings.jitterEnabled);
+    elements.frameIconOpacity.value = String(Number(state.frameSettings.iconOpacityPercent) || defaults.iconOpacityPercent);
   }
   renderSavedFrameProfileSelectors();
   renderFrameBuilderState();
-  renderGeneratedFramePreview();
+  if (renderPreview) {
+    renderGeneratedFramePreview();
+  }
 }
 
 function collectFrameSettings() {
-  const borderColor = normalizeHexColor(elements.frameBorderColor?.value, state.frameSettings.borderColor || "#2F6BFF");
-  const backgroundColor = normalizeHexColor(elements.frameBackgroundColor?.value, state.frameSettings.backgroundColor || "#F6F4EF");
-  const patternColor = normalizeHexColor(elements.framePatternColor?.value, state.frameSettings.patternColor || "#1E3A8A");
-  const patternColorSecondary = normalizeHexColor(elements.framePatternColorSecondary?.value, state.frameSettings.patternColorSecondary || "#60A5FA");
-  const backgroundBand = Math.max(0, Number(elements.frameBackgroundBand?.value) || Number(state.frameSettings.backgroundBand) || 56);
-  const borderMode = elements.frameBorderMode?.value || state.frameSettings.borderMode || "custom";
-  let iconPlacement = elements.frameIconPlacement?.value || state.frameSettings.iconPlacement || "all-in";
-  if (backgroundBand === "none" && iconPlacement !== "all-in") {
-    iconPlacement = "all-in";
-    if (elements.frameIconPlacement) {
-      elements.frameIconPlacement.value = "all-in";
-    }
-  }
+  const defaults = defaultFrameSettings();
+  const borderWidth = clampFrameBorderWidth(elements.frameBorderWidth?.value, defaults.border_width);
+  const backgroundMultiplier = currentFrameBackgroundMultiplier();
+  const patternSelection = resolveFramePatternSelection(state.frameSettings);
+  const linkedColors = sanitizeFrameRecipeColors(
+    collectRecipeColors(
+      elements.frameRecipeColorInputs,
+      elements.frameRecipeColorPickers,
+      resolveLinkedFrameRecipeColors(state.frameSettings, defaults),
+      defaults.borderColors
+    ),
+    defaults.borderColors
+  );
+  const backgroundBand = borderWidth * backgroundMultiplier;
+  const borderMode = elements.frameBorderMode?.value || state.frameSettings.borderMode || defaults.borderMode;
+  let iconPlacement = elements.frameIconPlacement?.value || state.frameSettings.iconPlacement || defaults.iconPlacement;
   return {
-    pattern_mode: FRAME_PATTERN_ALIASES[elements.framePattern?.value] || elements.framePattern?.value || state.frameSettings.pattern_mode || DEFAULT_FRAME_PATTERNS[0].name,
-    builderMode: elements.frameBuilderMode?.value === "advanced" ? "advanced" : "basic",
+    recipeShuffleSeed: String(state.frameSettings.recipeShuffleSeed || ""),
+    selectedPatternNames: patternSelection.selectedPatternNames.slice(),
+    pattern_mode: patternSelection.primaryPattern,
+    builderMode: elements.frameBuilderMode?.value === "advanced" ? "advanced" : defaults.builderMode,
     profileId: state.frameSettings.profileId || "",
     backgroundBand,
     borderMode,
-    backgroundAssetId: elements.frameBackgroundAsset?.value || "",
-    frameAssetId: elements.frameFrameAsset?.value || "",
+    backgroundAssetId: "",
+    frameAssetId: "",
     cornerAssetId: elements.frameCornerAsset?.value || "",
-    border_width: Math.max(1, Number(elements.frameBorderWidth?.value) || 24),
-    borderColor,
-    backgroundColor,
-    patternColor,
-    patternColorSecondary,
-    patternDensity: Math.max(10, Number(elements.framePatternDensity?.value) || Number(state.frameSettings.patternDensity) || 52),
-    iconCorner: elements.frameIconCorner?.value || state.frameSettings.iconCorner || "top-right",
+    border_width: borderWidth,
+    borderColors: linkedColors.slice(),
+    backgroundColors: linkedColors.slice(),
+    patternColors: linkedColors.slice(),
+    patternDensity: Math.max(10, Number(elements.framePatternDensity?.value) || Number(state.frameSettings.patternDensity) || defaults.patternDensity),
+    iconCorner: elements.frameIconCorner?.value || state.frameSettings.iconCorner || defaults.iconCorner,
     iconPlacement,
-    iconScalePercent: Math.max(10, Number(elements.frameIconScale?.value) || 34),
-    iconOpacityPercent: Math.max(0, Math.min(100, Number(elements.frameIconOpacity?.value) || 100)),
-    jitterEnabled: elements.frameJitterEnabled ? Boolean(elements.frameJitterEnabled.checked) : Boolean(state.frameSettings.jitterEnabled)
+    iconScalePercent: Math.max(10, Number(elements.frameIconScale?.value) || defaults.iconScalePercent),
+    iconOpacityPercent: Math.max(0, Math.min(100, Number(elements.frameIconOpacity?.value) || defaults.iconOpacityPercent))
   };
 }
 
@@ -4619,25 +4690,7 @@ function categoryById(id) {
 
 function defaultFrameSettings() {
   return {
-    builderMode: "basic",
-    backgroundBand: 56,
-    borderMode: "custom",
-    pattern_mode: "circles",
-    border_width: 24,
-    borderColor: "#2F6BFF",
-    backgroundColor: "#F6F4EF",
-    patternColor: "#1E3A8A",
-    patternColorSecondary: "#60A5FA",
-    patternDensity: 52,
-    profileId: "",
-    backgroundAssetId: "",
-    frameAssetId: "",
-    cornerAssetId: "",
-    iconCorner: "top-right",
-    iconPlacement: "half-overlap",
-    iconScalePercent: 34,
-    iconOpacityPercent: 100,
-    jitterEnabled: false
+    ...DEFAULT_FRAME_WORKING_SETTINGS
   };
 }
 
@@ -4827,8 +4880,12 @@ function setStatusMessage(message) {
   if (!text) {
     return;
   }
-  elements.connectionStatus.textContent = text;
-  elements.bannerStatusMessage.textContent = text;
+  if (elements.connectionStatus) {
+    elements.connectionStatus.textContent = text;
+  }
+  if (elements.bannerStatusMessage) {
+    elements.bannerStatusMessage.textContent = text;
+  }
 }
 
 applyTheme(readStoredTheme() || "light");

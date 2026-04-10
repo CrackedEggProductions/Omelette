@@ -1,5 +1,6 @@
 const path = require('path');
 const { contextBridge, ipcRenderer } = require('electron');
+const frameContract = require(path.join(__dirname, 'modules', 'frame-maker', 'frame-contract.js'));
 
 const archiveBridge = {
   selectDirectory: (currentDirectory) => ipcRenderer.invoke('archive:select-directory', currentDirectory),
@@ -21,6 +22,15 @@ try {
 } catch (error) {
   preloadError = error?.stack || error?.message || String(error);
   console.error('Omlette preload failed to initialize BackendService:', error);
+}
+
+function getFrameMakerDefaults() {
+  return {
+    aliases: { ...frameContract.LEGACY_PATTERN_ALIASES },
+    families: frameContract.defaultPatternFamilies(),
+    patterns: frameContract.defaultPatterns(),
+    workingSettings: frameContract.defaultWorkingSettings()
+  };
 }
 
 function backendUnavailable(methodName) {
@@ -73,7 +83,9 @@ const schedulerApi = {
     configure: (payload) => (backend ? backend.configureOnboarding(payload) : backendUnavailable('onboarding.configure')),
     startWizard: (payload) => (backend ? backend.startOnboardingWizard(payload) : backendUnavailable('onboarding.startWizard')),
     fetchPages: () => (backend ? backend.fetchPageList() : backendUnavailable('onboarding.fetchPages')),
-    getConfig: () => (backend ? backend.getOnboardingConfig() : backendUnavailable('onboarding.getConfig'))
+    saveSelection: (payload) => (backend ? backend.saveOnboardingPageSelection(payload) : backendUnavailable('onboarding.saveSelection')),
+    getConfig: () => (backend ? backend.getOnboardingConfig() : backendUnavailable('onboarding.getConfig')),
+    getDiagnostics: () => (backend ? backend.getOnboardingDiagnostics() : backendUnavailable('onboarding.getDiagnostics'))
   },
   frameMaker: frameMakerBridge,
   importFrameGraphics: frameMakerBridge.importGraphics,
@@ -81,7 +93,11 @@ const schedulerApi = {
   commentGenerator: {
     getFields: () => (backend ? backend.getCommentFields() : backendUnavailable('commentGenerator.getFields')),
     addField: (name, entries) => (backend ? backend.addCommentField(name, entries) : backendUnavailable('commentGenerator.addField')),
-    addEntry: (fieldId, entry) => (backend ? backend.addCommentEntry(fieldId, entry) : backendUnavailable('commentGenerator.addEntry'))
+    updateField: (fieldId, updates) => (backend ? backend.updateCommentField(fieldId, updates) : backendUnavailable('commentGenerator.updateField')),
+    removeField: (fieldId) => (backend ? backend.removeCommentField(fieldId) : backendUnavailable('commentGenerator.removeField')),
+    addEntry: (fieldId, entry) => (backend ? backend.addCommentEntry(fieldId, entry) : backendUnavailable('commentGenerator.addEntry')),
+    updateEntry: (fieldId, entryId, updates) => (backend ? backend.updateCommentEntry(fieldId, entryId, updates) : backendUnavailable('commentGenerator.updateEntry')),
+    removeEntry: (fieldId, entryId) => (backend ? backend.removeCommentEntry(fieldId, entryId) : backendUnavailable('commentGenerator.removeEntry'))
   },
   selectArchiveDirectory: archiveBridge.selectDirectory,
   getArchiveInfo: archiveBridge.getInfo,
@@ -93,5 +109,6 @@ contextBridge.exposeInMainWorld('schedulerApi', schedulerApi);
 contextBridge.exposeInMainWorld('frameMakerApi', frameMakerBridge);
 contextBridge.exposeInMainWorld('omletteRuntime', {
   preloadOk: Boolean(backend),
-  preloadError
+  preloadError,
+  frameMakerDefaults: getFrameMakerDefaults()
 });

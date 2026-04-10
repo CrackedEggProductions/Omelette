@@ -1,13 +1,30 @@
 # Omlette
 
-Omlette is the Cracked Egg Productions follow-up to AuntieBee. It will reuse the proven scheduler/calendar core but layer in a secure Meta onboarding flow plus customizable Frame Maker and Comment Generator modules before we polish the UI.
+Omlette is Cracked Egg Productions' local-first scheduling app. The scheduler, Frame Maker, Comment Generator, archive handling, metrics view, and local persistence are already in the repo; the project is no longer in scaffold-stage.
 
-Current status:
-- detailed requirements and milestones live in `PLAN.md`
-- workspace skeleton created for `src`, `modules`, `docs`, and `build`
-- scheduler/code migration will happen in a later sprint once the onboarding/token pipeline is in place
+## Current Status
 
-Next steps for development teams:
-1. Flesh out the onboarding/token module at `modules/onboarding`.
-2. Empower Frame Maker and Comment Generator modules with user-controlled configuration APIs.
-3. Hook the new modules into the scheduler in `src` without migrating any tokens or page IDs.
+- Omlette is in a tuning and hardening phase.
+- Meta onboarding and token rollout still exist in the codebase, but they are intentionally deferred until the local app is stable.
+- The main implementation pressure is now reliability, workflow polish, and clearer boundaries between renderer, preload, and backend code.
+
+## Verification
+
+- `npm run check` runs syntax checks across the main app files.
+- `npm test` runs smoke tests for the Comment Generator, Frame Maker, and state-store layers.
+- `npm run verify` runs both checks together.
+- `npm run build:win` writes the packaged Windows app to `dist/`.
+
+## Current Focus
+
+1. tune the existing local app flows
+2. harden persistence, archive, backup, and publish-simulation behaviour
+3. reduce renderer/backend coupling and split oversized files into clearer feature boundaries
+4. add workflow-level checks before returning to Meta onboarding
+
+## Project Notes
+
+- `PLAN.md` remains the higher-level sequencing note
+- `docs/current-state.md` describes the repo as it exists now
+- `docs/milestones.md` tracks the active hardening milestone and the next milestone gate
+- local config, tokens, Archive data, `node_modules/`, `build/`, and `dist/` are intentionally excluded from Git

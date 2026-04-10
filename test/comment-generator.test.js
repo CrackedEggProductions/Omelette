@@ -1,0 +1,57 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const CommentGenerator = require('../modules/comment-generator/comment-schema');
+
+test('comment generator hydrates legacy entries and generates trimmed output', () => {
+  const generator = new CommentGenerator();
+  generator.hydrate({
+    fields: [
+      {
+        id: 7,
+        name: 'Bucket 1',
+        alwaysInclude: true,
+        entries: ['  Hello there  ', '']
+      },
+      {
+        id: 9,
+        name: 'Optional',
+        alwaysInclude: false,
+        includeProbability: 0,
+        entries: [{ id: 4, label: 'Entry 4', text: 'This should not appear' }]
+      }
+    ]
+  });
+
+  const snapshot = generator.snapshot();
+  assert.equal(snapshot[0].id, 7);
+  assert.equal(snapshot[0].entries[0].label, 'Entry 1');
+  assert.equal(snapshot[1].entries[0].id, 4);
+
+  const originalRandom = Math.random;
+  Math.random = () => 0;
+  try {
+    assert.equal(generator.randomComment(), 'Hello there');
+  } finally {
+    Math.random = originalRandom;
+  }
+});
+
+test('comment generator resequences default bucket and entry names after removals', () => {
+  const generator = new CommentGenerator();
+  const first = generator.addBucket('');
+  const second = generator.addBucket('');
+  const firstEntry = generator.addEntry(second.id, {});
+  generator.addEntry(second.id, {});
+
+  assert.equal(first.name, 'Bucket 1');
+  assert.equal(second.name, 'Bucket 2');
+  assert.equal(firstEntry.label, 'Entry 1');
+
+  assert.equal(generator.removeBucket(first.id), true);
+  assert.equal(generator.removeEntry(second.id, firstEntry.id), true);
+
+  const snapshot = generator.snapshot();
+  assert.equal(snapshot[0].name, 'Bucket 1');
+  assert.equal(snapshot[0].entries[0].label, 'Entry 1');
+});

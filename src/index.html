@@ -9,52 +9,53 @@
   <body>
     <div class="app-shell">
       <section class="panel top-banner">
-        <img class="banner-logo" src="./assets/logo.png" alt="Omlette logo" />
-        <div class="banner-center">
+        <div class="banner-brand">
+          <img class="banner-logo" src="./assets/cracked-egg-logo.png" alt="Cracked Egg logo" />
+        </div>
+        <div class="banner-column banner-column-range">
           <div class="banner-title">
-            <p class="eyebrow">Omlette Scheduler</p>
+            <p class="eyebrow">Schedule</p>
             <h1 id="range-title">Schedule</h1>
+            <div id="range-subtitle" class="muted banner-range-subtitle">Month spread</div>
           </div>
-          <div id="page-status-banner" class="page-status-banner"></div>
-          <div id="banner-status-message" class="muted banner-status-message">Connection status not tested yet.</div>
-          <div id="scheduler-status-message" class="muted banner-status-message">Scheduler health looks clear.</div>
-            <div class="toolbar-actions">
-              <div class="segmented">
-                <button id="schedule-screen-button" class="segment is-active" type="button">Schedule</button>
-                <button id="metrics-screen-button" class="segment" type="button">Metrics</button>
-              </div>
-              <button id="theme-toggle-button" class="button button-secondary" type="button">Dark mode</button>
-              <button id="frame-maker-toolbar-button" class="button button-secondary" type="button">Frame Maker</button>
-              <button id="comment-generator-toolbar-button" class="button button-secondary" type="button">Comment Generator</button>
-              <button id="open-settings-button" class="button button-secondary" type="button">Settings</button>
-              <button id="test-connection-button" class="button button-secondary" type="button">Test</button>
+          <div class="toolbar-actions">
             <button id="previous-range" class="button button-secondary" type="button">Prev</button>
             <button id="today-range" class="button button-secondary" type="button">Today</button>
             <button id="next-range" class="button button-secondary" type="button">Next</button>
-            <div class="segmented">
-              <button id="month-view-button" class="segment is-active" type="button">Month</button>
-              <button id="week-view-button" class="segment" type="button">Week</button>
-            </div>
+          </div>
+          <div class="segmented">
+            <button id="month-view-button" class="segment is-active" type="button">Month</button>
+            <button id="week-view-button" class="segment" type="button">Week</button>
           </div>
         </div>
-        <img class="banner-logo" src="./assets/cracked-egg-logo.png" alt="Cracked Egg logo" />
+        <div class="banner-column banner-column-tools">
+          <p class="eyebrow">Tools</p>
+          <div class="banner-tool-buttons">
+            <button id="frame-maker-toolbar-button" class="button button-secondary" type="button">Frame Maker</button>
+            <button id="comment-generator-toolbar-button" class="button button-secondary" type="button">Promo Builder</button>
+            <button id="reply-manager-toolbar-button" class="button button-secondary" type="button" disabled title="Reply Manager is not available yet.">Reply Manager</button>
+          </div>
+        </div>
+        <div class="banner-column banner-column-pages">
+          <p class="eyebrow">Active Pages</p>
+          <div id="page-status-banner" class="page-status-banner"></div>
+          <button id="open-settings-button" class="button button-secondary button-small top-banner-settings" type="button">Settings</button>
+        </div>
+        <div class="banner-theme">
+          <button id="theme-toggle-button" class="button button-secondary theme-toggle" type="button" aria-label="Switch to dark mode" title="Switch to dark mode">&#9790;</button>
+        </div>
       </section>
 
       <aside class="sidebar">
         <section id="archive-panel" class="panel">
-          <div class="section-head">
-            <div>
-              <h2>Archive</h2>
-              <div id="archive-mode-indicator" class="muted">Archive inactive</div>
-            </div>
-            <div class="row compact-row">
-              <button id="archive-toggle-button" class="button button-secondary" type="button">Enable Archive</button>
-              <button id="archive-settings-button" class="button button-secondary" type="button">Archive settings</button>
-              <button id="archive-clear-button" class="button button-secondary" type="button">Clear archive</button>
-            </div>
+          <h2>Archive</h2>
+          <div class="archive-controls">
+            <button id="archive-enable-button" class="button button-secondary" type="button">Enable</button>
+            <button id="archive-disable-button" class="button button-secondary" type="button">Disabled</button>
+            <button id="archive-settings-button" class="button button-secondary" type="button">Options</button>
+            <button id="archive-clear-button" class="button button-secondary" type="button">Clear</button>
           </div>
-          <div id="archive-summary" class="muted">Archive stores working copies of selected media so Omlette can keep posting even if you later reorganize your original image folders.</div>
-          <div id="archive-directory" class="muted">Archive folder not configured.</div>
+          <div id="archive-directory" class="muted">Archive folder: not configured.</div>
           <div class="badge-row">
             <span id="archive-file-count" class="badge">0 files</span>
             <span id="archive-size" class="badge">0 B</span>
@@ -64,7 +65,7 @@
         <section class="panel">
           <div class="section-head">
             <h2>Categories</h2>
-            <button id="open-category-wizard" class="button" type="button">New category</button>
+            <button id="open-category-wizard" class="button button-inline" type="button">New Category</button>
           </div>
           <div id="category-list" class="stack spaced"></div>
         </section>
@@ -73,62 +74,6 @@
 
       <main class="workspace">
         <section class="workspace-grid">
-          <section class="panel composer-panel">
-            <div class="section-head">
-              <h2 id="queue-title">Add Queue Item</h2>
-            </div>
-            <form id="queue-form" class="stack">
-              <div id="active-category-banner" class="card">Select a category to start adding posts.</div>
-              <select id="queue-type" required>
-                <option value="text">Text</option>
-                <option value="image">Image</option>
-                <option value="video">Video</option>
-              </select>
-              <textarea id="queue-text" rows="5" placeholder="Post copy" required></textarea>
-              <div class="media-box">
-                <div class="section-head inline">
-                  <strong>Media</strong>
-                  <div class="row compact-row">
-                    <button id="pick-media-button" class="button button-secondary" type="button">Choose file</button>
-                    <button id="open-emoji-button" class="button button-secondary" type="button">Emojis</button>
-                  </div>
-                </div>
-                <div id="media-path" class="muted">No file selected</div>
-                <label class="checkbox-row">
-                  <input id="queue-use-frame" type="checkbox" />
-                  <span>Frame this image before queueing</span>
-                </label>
-                <label>
-                  Saved frame recipe
-                  <select id="queue-frame-profile">
-                    <option value="">No saved frame recipe</option>
-                  </select>
-                </label>
-                <button id="open-frame-button" class="button button-secondary" type="button">Open Frame Maker</button>
-                <div id="media-preview" class="media-preview"></div>
-              </div>
-              <div class="comment-box">
-                <div class="section-head inline">
-                  <strong>First comment</strong>
-                  <button id="generate-comment-button" class="button button-secondary" type="button">Generate</button>
-                </div>
-                <div class="muted">Generated comments always include the full Auntie + Emporium mix.</div>
-                <textarea id="queue-first-comment" rows="5" placeholder="Optional first comment"></textarea>
-              </div>
-              <label>
-                Queue position
-                <select id="queue-position">
-                  <option value="bottom">Add to bottom</option>
-                  <option value="top">Add to top</option>
-                </select>
-              </label>
-              <div class="row">
-                <button id="queue-submit-button" class="button" type="submit">Add to queue</button>
-                <button id="queue-cancel-button" class="button button-secondary hidden" type="button">Cancel edit</button>
-              </div>
-            </form>
-          </section>
-
           <section class="panel schedule-panel">
             <div class="section-head">
               <h2>Category Schedule</h2>
@@ -200,48 +145,31 @@
     <div id="archive-settings-modal" class="modal hidden">
       <div class="modal-card archive-settings-card">
         <div class="section-head">
-          <div>
-            <h2>Archive Settings</h2>
-            <div class="muted">Choose Basic or Advanced Archive behaviour.</div>
-          </div>
+          <h2>Archive Options</h2>
           <button id="close-archive-settings-button" class="button button-secondary" type="button">Close</button>
         </div>
         <div class="card stack">
-          <label class="checkbox-row">
-            <input id="archive-settings-enabled" type="checkbox" />
-            <span>Enable Archive mode for imported media</span>
-          </label>
           <label>
-            Archive mode
-            <select id="archive-settings-mode">
-              <option value="basic">Basic</option>
-              <option value="advanced">Advanced</option>
-            </select>
-          </label>
-          <label id="archive-settings-transfer-row">
             Transfer method
             <select id="archive-settings-transfer-mode">
               <option value="copy">Copy and Paste</option>
               <option value="move">Cut and Paste</option>
             </select>
           </label>
-          <label id="archive-settings-directory-row">
+          <label>
             Archive folder
             <input id="archive-settings-directory" type="text" placeholder="Choose an Archive folder" readonly />
           </label>
           <div id="archive-settings-choose-row" class="row compact-row">
             <button id="archive-settings-choose-directory" class="button button-secondary" type="button">Choose folder</button>
           </div>
-          <div id="archive-settings-status" class="muted">Choose a folder for Advanced Archive mode.</div>
-          <label id="archive-settings-autoclear-row">
+          <label>
             Auto-clear Archive every N days
             <input id="archive-settings-autoclear-days" type="number" min="0" step="1" placeholder="0 disables auto-clear" />
           </label>
-          <div id="archive-settings-basic-note" class="muted">Basic mode uses an `Archive` folder inside Omlette's own installation folder and always copies media into it.</div>
-          <div id="archive-settings-advanced-note" class="muted hidden">Advanced mode lets you choose a custom Archive folder, use cut and paste, and automatically clear the Archive on a schedule.</div>
         </div>
         <div class="row">
-          <button id="archive-settings-save-button" class="button" type="button">Save Archive Settings</button>
+          <button id="archive-settings-save-button" class="button" type="button">Save Archive Options</button>
         </div>
       </div>
     </div>
@@ -253,68 +181,54 @@
           <button id="close-settings-button" class="button button-secondary" type="button">Close</button>
         </div>
         <form id="settings-form" class="stack compact">
-          <input id="settings-token" type="password" placeholder="System user token" />
-          <input id="settings-app-id" type="text" placeholder="Meta App ID" />
-          <input id="settings-app-secret" type="password" placeholder="Meta App Secret" />
-          <input id="settings-redirect-uri" type="text" placeholder="Redirect URI" />
           <div class="card stack">
-            <strong>Archive</strong>
-            <label class="checkbox-row">
-              <input id="settings-archive-enabled" type="checkbox" />
-              <span>Enable Archive mode for imported media</span>
-            </label>
-            <label>
-              Archive mode
-              <select id="settings-archive-mode">
-                <option value="basic">Basic</option>
-                <option value="advanced">Advanced</option>
-              </select>
-            </label>
-            <label id="settings-archive-transfer-row">
-              Transfer method
-              <select id="settings-archive-transfer-mode">
-                <option value="copy">Copy and Paste</option>
-                <option value="move">Cut and Paste</option>
-              </select>
-            </label>
-            <label id="settings-archive-directory-row">
-              Archive folder
-              <input id="settings-archive-directory" type="text" placeholder="Choose an Archive folder" readonly />
-            </label>
-            <div id="settings-archive-choose-row" class="row compact-row">
-              <button id="settings-archive-choose-directory" class="button button-secondary" type="button">Choose folder</button>
+            <div class="section-head inline">
+              <strong>Meta Onboarding Wizard</strong>
+              <div class="row compact-row">
+                <button id="start-onboarding-button" class="button button-secondary button-small" type="button">Connect Facebook</button>
+                <button id="retest-onboarding-button" class="button button-secondary button-small" type="button">Retest Pages</button>
+                <button id="refresh-onboarding-pages-button" class="button button-secondary button-small" type="button">Refresh Pages</button>
+              </div>
             </div>
-            <label id="settings-archive-autoclear-row">
-              Auto-clear Archive every N days
-              <input id="settings-archive-autoclear-days" type="number" min="0" step="1" placeholder="0 disables auto-clear" />
-            </label>
-            <div id="settings-archive-basic-note" class="muted">Basic mode uses an `Archive` folder inside Omlette's own installation folder and always copies media into it.</div>
-            <div id="settings-archive-advanced-note" class="muted hidden">Advanced mode lets you choose a custom Archive folder, use cut and paste, and automatically clear the Archive on a schedule.</div>
+            <div id="onboarding-wizard-summary" class="muted">Add your Meta app details, run onboarding in the browser, then choose which Pages Omlette should manage.</div>
+            <div id="onboarding-step-list" class="stack"></div>
+            <div id="onboarding-diagnostics" class="card stack">
+              <strong>Connection Diagnostics</strong>
+              <div id="onboarding-diagnostics-body" class="muted">No diagnostics loaded yet.</div>
+            </div>
+            <div id="onboarding-page-selection" class="stack hidden">
+              <strong>Select Pages</strong>
+              <div class="muted">Choose which Pages this Omlette install should manage and mark one default Page.</div>
+              <div id="onboarding-page-list" class="stack"></div>
+              <div class="row">
+                <button id="save-onboarding-pages-button" class="button" type="button">Finish Onboarding</button>
+              </div>
+            </div>
+            <div id="onboarding-status" class="muted">Meta onboarding not started.</div>
           </div>
-          <div class="row">
-            <button id="start-onboarding-button" class="button button-secondary" type="button">Run Meta onboarding</button>
-          </div>
-          <div id="onboarding-status" class="muted">Meta onboarding not started.</div>
-          <button class="button" type="submit">Save connection</button>
         </form>
         <div class="settings-tools">
           <button id="export-backup-button" class="button button-secondary" type="button">Export backup</button>
           <button id="import-backup-button" class="button button-secondary" type="button">Import backup</button>
         </div>
-        <div class="card stack">
-          <strong>Comment buckets</strong>
-          <div id="comment-fields-list" class="stack"></div>
-          <div class="row compact-row">
-            <input id="new-comment-field-name" type="text" placeholder="Field name" />
-            <button id="add-comment-field" class="button button-secondary" type="button">Add field</button>
+        <div id="connection-status" class="muted">Local-only settings. Publishing uses your saved tokens.</div>
+      </div>
+    </div>
+
+    <div id="comment-generator-modal" class="modal hidden">
+      <div class="modal-card comment-generator-card">
+        <div class="section-head">
+          <div>
+            <h2>Comment Generator</h2>
+            <div class="muted">Build ordered buckets. Each generated comment takes one random entry from each included bucket.</div>
           </div>
           <div class="row compact-row">
-            <select id="comment-field-select"></select>
-            <input id="new-comment-entry" type="text" placeholder="Add entry" />
-            <button id="add-comment-entry" class="button button-secondary" type="button">Add entry</button>
+            <button id="comment-generator-add-bucket" class="button" type="button">Add Bucket</button>
+            <button id="close-comment-generator-button" class="button button-secondary" type="button">Close</button>
           </div>
         </div>
-        <div id="connection-status" class="muted">Local-only settings. Publishing uses your saved tokens.</div>
+        <div id="comment-generator-status" class="muted">Buckets save automatically as you edit them.</div>
+        <div id="comment-generator-list" class="stack spaced"></div>
       </div>
     </div>
 
@@ -328,6 +242,75 @@
           <button id="close-queue-drawer" class="button button-secondary" type="button">Close</button>
         </div>
         <div id="queue-list" class="stack spaced"></div>
+      </div>
+    </div>
+
+    <div id="composer-modal" class="modal hidden">
+      <div class="modal-card composer-modal-card">
+        <div class="section-head">
+          <h2 id="queue-title">New Post</h2>
+          <button id="close-composer-button" class="button button-secondary" type="button">Close</button>
+        </div>
+        <form id="queue-form" class="composer-form">
+          <div class="composer-layout">
+            <div class="composer-fields stack">
+              <div id="active-category-banner" class="card">Select a category to start adding posts.</div>
+              <select id="queue-type" required>
+                <option value="text">Text</option>
+                <option value="image">Image</option>
+                <option value="video">Video</option>
+              </select>
+              <textarea id="queue-text" rows="7" placeholder="Post copy" required></textarea>
+              <div class="media-box">
+                <div class="section-head inline">
+                  <strong>Media</strong>
+                  <div class="row compact-row">
+                    <button id="pick-media-button" class="button button-secondary" type="button">Choose file</button>
+                    <button id="open-emoji-button" class="button button-secondary" type="button">Emojis</button>
+                  </div>
+                </div>
+                <div id="media-path" class="muted">No file selected</div>
+                <label class="checkbox-row">
+                  <input id="queue-use-frame" type="checkbox" />
+                  <span>Frame this image before queueing</span>
+                </label>
+                <label>
+                  Saved frame recipe
+                  <select id="queue-frame-profile">
+                    <option value="">No saved frame recipe</option>
+                  </select>
+                </label>
+                <button id="open-frame-button" class="button button-secondary button-small button-quiet" type="button">Open Frame Maker</button>
+              </div>
+              <div class="comment-box">
+                <div class="section-head inline">
+                  <strong>First comment</strong>
+                  <button id="generate-comment-button" class="button button-secondary" type="button">Generate</button>
+                </div>
+                <div class="muted">Generated comments pull one random entry from each configured bucket, in order.</div>
+                <textarea id="queue-first-comment" rows="6" placeholder="Optional first comment"></textarea>
+              </div>
+              <label>
+                Queue position
+                <select id="queue-position">
+                  <option value="bottom">Add to bottom</option>
+                  <option value="top">Add to top</option>
+                </select>
+              </label>
+              <div class="row">
+                <button id="queue-submit-button" class="button" type="submit">Add to queue</button>
+                <button id="queue-cancel-button" class="button button-secondary hidden" type="button">Cancel</button>
+              </div>
+            </div>
+            <aside class="composer-preview-panel">
+              <div class="section-head inline">
+                <strong>Preview</strong>
+              </div>
+              <div class="muted">Selected media appears here, including the latest applied frame output when one exists.</div>
+              <div id="media-preview" class="media-preview composer-media-preview"></div>
+            </aside>
+          </div>
+        </form>
       </div>
     </div>
 
@@ -392,113 +375,91 @@
     </div>
 
     <div id="frame-modal" class="modal hidden">
-      <div class="modal-card">
-        <div class="section-head">
-          <h2>Frame Maker</h2>
-          <div class="row compact-row">
+      <div class="modal-card frame-maker-card">
+        <div class="frame-top-rail">
+          <div class="frame-top-copy">
+            <div class="eyebrow">Frame Recipe Builder</div>
+            <h2>Frame Maker</h2>
+            <div id="frame-builder-help" class="muted">Build a reusable frame recipe with linked color slots and live preview.</div>
+          </div>
+          <div class="frame-top-save">
+            <label>
+              Load recipe
+              <select id="frame-profile"></select>
+            </label>
+            <div class="row compact-row">
+              <input id="frame-profile-name" type="text" placeholder="Save current recipe as..." />
+              <button id="frame-profile-save" class="button button-secondary" type="button">Save Recipe</button>
+            </div>
+          </div>
+          <div class="row compact-row frame-top-actions">
             <button id="frame-randomize-button" class="button button-secondary" type="button">Random Frame</button>
             <button id="frame-reset-button" class="button button-secondary" type="button">Reset</button>
             <button id="close-frame-button" class="button button-secondary" type="button">Close</button>
           </div>
         </div>
-        <div class="frame-layout">
-          <div class="frame-controls">
-            <div id="frame-builder-help" class="muted">Use the generated frame controls below and the preview will update live as you change them.</div>
-            <div class="eyebrow">Frame Builder</div>
-            <label>
-              Saved Frames
-              <select id="frame-profile"></select>
-            </label>
-            <div class="row compact-row">
-              <input id="frame-profile-name" type="text" placeholder="Save current frame as..." />
-              <button id="frame-profile-save" class="button button-secondary" type="button">Save Frame</button>
+        <div class="frame-workbench">
+          <section class="frame-preview-rail">
+            <div class="field-label">Preview Image</div>
+            <div id="frame-status" class="muted">Review the controls to the right, then generate a preview when you are ready.</div>
+            <div id="frame-preview" class="frame-preview"></div>
+            <button id="preview-frame-button" class="button" type="button">Generate Preview</button>
+          </section>
+          <section class="frame-builder-rail frame-color-rail">
+            <div class="field-label">Recipe Colors</div>
+            <div class="muted">Choose the three shared colors. Each frame run assigns one to the border, one to the background, and one to the pattern.</div>
+            <div class="frame-recipe-grid compact">
+              <div class="frame-color-slot">
+                <span>Color 1</span>
+                <input id="frame-recipe-color-1-picker" class="frame-color-picker" type="color" value="#2F6BFF" />
+              </div>
+              <div class="frame-color-slot">
+                <span>Color 2</span>
+                <input id="frame-recipe-color-2-picker" class="frame-color-picker" type="color" value="#1E3A8A" />
+              </div>
+              <div class="frame-color-slot">
+                <span>Color 3</span>
+                <input id="frame-recipe-color-3-picker" class="frame-color-picker" type="color" value="#60A5FA" />
+              </div>
             </div>
-            <label>
-              Background Thickness
-              <input id="frame-background-band" type="range" min="0" max="120" step="1" value="56" />
-            </label>
-            <label>
-              Border
-              <select id="frame-border-mode">
+          </section>
+          <section class="frame-builder-rail">
+            <div class="field-label">Border and Background</div>
+            <div class="frame-toggle-row">
+              <span class="field-label">Border</span>
+              <button id="frame-border-toggle" class="button button-secondary" type="button">Border On</button>
+              <select id="frame-border-mode" class="hidden" aria-hidden="true" tabindex="-1">
                 <option value="none">None</option>
                 <option value="custom" selected>Custom</option>
               </select>
-            </label>
-            <label>
-              Border Thickness
-              <input id="frame-border-width" type="range" min="1" max="120" step="1" value="24" />
-              <span id="frame-border-width-value" class="muted">24 px</span>
-            </label>
-            <label>
-              Border Color
-              <div class="color-field-row">
-                <input id="frame-border-color" type="text" value="#2F6BFF" placeholder="#RRGGBB" />
-                <input id="frame-border-color-picker" type="color" value="#2F6BFF" />
-              </div>
-            </label>
-            <label>
-              Background Color
-              <div class="color-field-row">
-                <input id="frame-background-color" type="text" value="#F6F4EF" placeholder="#RRGGBB" />
-                <input id="frame-background-color-picker" type="color" value="#F6F4EF" />
-              </div>
-            </label>
-            <div class="frame-pattern-family-group">
-              <div class="field-label">Pattern Overlay</div>
-              <div class="frame-pattern-family-grid">
-                <label>
-                  Shapes
-                  <select id="frame-pattern-family-shapes"></select>
-                </label>
-                <label>
-                  Stripes and lines
-                  <select id="frame-pattern-family-lines"></select>
-                </label>
-                <label>
-                  Geometry and tiling
-                  <select id="frame-pattern-family-geometry"></select>
-                </label>
-                <label>
-                  Gradients
-                  <select id="frame-pattern-family-gradients"></select>
-                </label>
-                <label>
-                  Textures
-                  <select id="frame-pattern-family-textures"></select>
-                </label>
-                <label>
-                  Cute and crafty motifs
-                  <select id="frame-pattern-family-cute"></select>
-                </label>
-              </div>
-              <select id="frame-pattern" class="hidden" aria-hidden="true" tabindex="-1"></select>
             </div>
             <label>
-              Pattern Color
-              <div class="color-field-row">
-                <input id="frame-pattern-color" type="text" value="#1E3A8A" placeholder="#RRGGBB" />
-                <input id="frame-pattern-color-picker" type="color" value="#1E3A8A" />
-              </div>
+              Border Thickness
+              <input id="frame-border-width" type="range" min="10" max="25" step="1" value="24" />
+              <span id="frame-border-width-value" class="muted">24 px</span>
             </label>
-            <label id="frame-pattern-color-secondary-row" class="hidden">
-              Pattern Color 2
-              <div class="color-field-row">
-                <input id="frame-pattern-color-secondary" type="text" value="#60A5FA" placeholder="#RRGGBB" />
-                <input id="frame-pattern-color-secondary-picker" type="color" value="#60A5FA" />
+            <div class="stack">
+              <div class="field-label">Background Width</div>
+              <div class="segmented frame-background-band-options" role="group" aria-label="Background width">
+                <button class="segment frame-background-band-option" type="button" data-frame-background-multiplier="2">2x</button>
+                <button class="segment frame-background-band-option" type="button" data-frame-background-multiplier="3">3x</button>
+                <button class="segment frame-background-band-option" type="button" data-frame-background-multiplier="4">4x</button>
+                <button class="segment frame-background-band-option" type="button" data-frame-background-multiplier="5">5x</button>
               </div>
-            </label>
+              <div id="frame-background-band-value" class="muted">2x the border width</div>
+            </div>
+          </section>
+          <section class="frame-builder-rail">
+            <div class="field-label">Pattern</div>
+            <div id="frame-pattern-groups" class="frame-pattern-groups"></div>
+            <select id="frame-pattern" class="hidden" aria-hidden="true" tabindex="-1"></select>
             <label>
               Pattern Density
               <input id="frame-pattern-density" type="range" min="10" max="100" step="1" value="52" />
             </label>
-            <label class="toggle-field">
-              <span class="field-label">Jitter</span>
-              <div class="toggle-field-row">
-                <input id="frame-jitter-enabled" type="checkbox" />
-                <span>Allow mild frame variation on each generation</span>
-              </div>
-              <div class="muted">Jitter creates mild variations every time the frame is generated to help combat repetitive flags in Facebook algorithm checks.</div>
-            </label>
+          </section>
+          <section class="frame-builder-rail">
+            <div class="field-label">Icon Controls</div>
             <label>
               Icon graphic
               <select id="frame-corner-asset"></select>
@@ -532,32 +493,7 @@
               Icon opacity
               <input id="frame-icon-opacity" type="range" min="0" max="100" value="100" />
             </label>
-            <div id="frame-advanced-section" class="stack">
-              <div class="eyebrow">Extra Graphics</div>
-              <div class="muted">Optional imported graphics for icons, backgrounds, and overlays.</div>
-              <label>
-                Background graphic
-                <select id="frame-background-asset"></select>
-              </label>
-              <div class="row compact-row">
-                <button id="frame-background-import" class="button button-secondary" type="button">Import background</button>
-              </div>
-              <label>
-                Frame overlay
-                <select id="frame-frame-asset"></select>
-              </label>
-              <div class="row compact-row">
-                <button id="frame-frame-import" class="button button-secondary" type="button">Import overlay</button>
-              </div>
-            </div>
-            <div class="row">
-              <button id="process-frame-button" class="button" type="button">Apply Frame</button>
-            </div>
-          </div>
-          <div class="frame-preview-panel">
-            <div id="frame-status" class="muted">Preview updates automatically as you change the builder settings.</div>
-            <div id="frame-preview" class="frame-preview"></div>
-          </div>
+          </section>
         </div>
       </div>
     </div>
@@ -610,7 +546,10 @@
         </form>
       </div>
     </div>
-
+    <script src="./shared/archive-settings.js"></script>
+    <script src="./archive-ui.js"></script>
+    <script src="./archive-controller.js"></script>
+    <script src="./settings-controller.js"></script>
     <script src="./app.js"></script>
   </body>
 </html>

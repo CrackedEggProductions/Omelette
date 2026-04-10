@@ -32,7 +32,7 @@ function openBrowser(url) {
 }
 
 function generateState() {
-  return `omlette-${Date.now()}`;
+  return `omlette-${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
 }
 
 function normalizeRedirectUri(uri) {
@@ -293,6 +293,15 @@ async function exchangeCodeForUserToken({ clientId, clientSecret, redirectUri, c
   return fetchJson(url.toString());
 }
 
+async function exchangeForLongLivedUserToken({ clientId, clientSecret, accessToken }) {
+  const url = new URL(TOKEN_ENDPOINT);
+  url.searchParams.set('grant_type', 'fb_exchange_token');
+  url.searchParams.set('client_id', clientId);
+  url.searchParams.set('client_secret', clientSecret);
+  url.searchParams.set('fb_exchange_token', accessToken);
+  return fetchJson(url.toString());
+}
+
 async function fetchPageList({ userAccessToken, limit = 25 }) {
   const url = new URL(PAGE_LIST_ENDPOINT);
   url.searchParams.set('access_token', userAccessToken);
@@ -311,6 +320,7 @@ module.exports = {
   buildAuthUrl,
   startRedirectListener: listenForRedirect,
   exchangeCodeForUserToken,
+  exchangeForLongLivedUserToken,
   fetchPageList,
   openBrowser,
   generateState,

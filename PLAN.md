@@ -1,55 +1,142 @@
-# Omlette Product Plan
+# Omlette Plan
 
 ## Purpose
-Omlette is the next Cracked Egg Productions release, taking the proven scheduler/calendar core from AuntieBee and wrapping it in a user-friendly onboarding flow plus configurable Frame Maker and Comment Generator modules. The focus for this round is still practical product scaffolding, but Frame Maker now has enough surface area that its next scope needs to be treated as real implementation work rather than placeholder planning.
 
-## Goals
+This plan reflects the current sequencing for Omlette.
+The app is no longer in early scaffolding for Frame Maker or Comment Generator.
+It is now in a tuning and hardening phase, with Meta token onboarding intentionally deferred until the end.
 
-1. **Strong onboarding/token management** - provide a guided wizard that negotiates with Meta to obtain the required user and Page access tokens, stores credentials securely, and lets the user add/remove Pages at any time.
-2. **Frame Maker module** - expose a palette/pattern system, allow importing custom graphics (backgrounds, frames, corner icons), persist the user's selected combinations, and move from preview-only behaviour to saved assembled frame outputs.
-3. **Comment Generator module** - let users define the structure: how many fields exist and how many entries per field, and drive the scheduler's comments using those buckets.
-4. **Scheduler reuse** - keep the existing publishing/queue/calendar logic as-is for now, but ensure the new onboarding and modules feed their settings into that runtime.
+## Current Product Direction
 
-## Milestones
+Omlette remains the Cracked Egg Productions follow-up to AuntieBee.
+It keeps the scheduler/calendar core, adds Frame Maker and Comment Generator controls around that core, and will only tackle the full Meta onboarding/token flow after the local app experience is stable.
 
-1. **Workspace & documentation**
-   - Create the Omlette workspace (`C:\jane\Omlette`) with shared gitignore/README placeholders.
-   - Draft the high-level requirements and module notes.
-2. **Onboarding/token manager**
-   - Define a configuration store for Meta credentials (app ID, secret, redirect URI, user token, Page token, Page ID, scopes).
-   - Build the onboarding wizard flow (first launch wizard + modal for adding Page tokens later) that handles OAuth (Facebook Login) without exposing raw tokens.
-   - Add diagnostics (test button, token refresh checks, permission awareness).
-3. **Frame Maker module**
-   - Identify data model for palettes, patterns, backgrounds, frames, corner icons, profiles, and saved outputs.
-   - Implement import paths for user graphics and allow saving named profiles.
-   - Create settings UI that matches scheduler structure and exposes locking (pin preferred palette/pattern combos).
-   - Replace the placeholder preview/process path with a real render-and-save flow for assembled frames.
-   - Standardise size-like frame controls as sliders, starting with border thickness and then extending to other obvious on-screen sizing inputs.
-   - Add a jitter toggle with explanatory copy so each generated frame can introduce mild controlled variation when requested.
-4. **Comment Generator module**
-   - Define schema for configurable fields and buckets, including CRUD operations.
-   - Integrate comment buckets into scheduler posting (randomization, selection, editable fallback).
-5. **Integration & verification**
-   - Connect onboarding settings to queue/publisher (no embedded tokens).
-   - Ensure Frame Maker and Comment Generator selections persist across launches and inform the scheduler.
-   - Document verification steps (test connection, sample publish, customising frame/comment data).
+## Current Phase
 
-## Immediate Frame Maker Scope
+The project is entering a tuning phase.
 
-The current Frame Maker pass should deliver these concrete outcomes:
+That means the priority order is now:
 
-- users can save an assembled frame result instead of only confirming a preview placeholder back onto a queue item
-- border thickness becomes a slider
-- size-like controls continue to prefer sliders wherever that interaction is clearer
-- a jitter toggle exists in the builder with copy explaining that it creates mild variation on each generation to help avoid repetitive flags in Facebook's algorithm
+1. tune the existing local app flows
+2. harden persistence and user experience
+3. verify integration between scheduler, Frame Maker, and Comment Generator
+4. leave Meta token onboarding until last
 
-## Risks & unknowns
+## Hardening Baseline
 
-- Meta onboarding flow must be secure and hide tokens; storage decisions still affect polish and recovery flows.
-- Frame Maker import paths may require bundler adjustments once we start loading custom graphics into the Electron app.
-- Comment Generator data needs consistent serialization so scheduler draws from the right bucket.
-- Frame Maker backend rendering is still stubbed in `src/backend/service.js`, so saved-frame work depends on replacing that placeholder first.
+The current hardening baseline now includes:
 
-## Next action
+- shared Frame Maker defaults/contracts
+- repo-safe basic Archive behaviour
+- isolated state-store paths for tests
+- `npm test` and `npm run verify`
+- shared archive/publish/frame-render workflow helpers
 
-- For Frame Maker, replace the stub render path with a real output pipeline, then wire in saved-frame UX, slider-first sizing controls, and jitter persistence.
+This baseline is not the end state.
+It is the minimum footing Omlette needed before more workflow work.
+
+## What Exists Now
+
+### Scheduler core
+
+- queue, calendar, editor, and publish/simulate flows exist in the app
+- current work should assume the scheduler is present and usable enough to tune rather than rebuild
+
+### Frame Maker
+
+- builder UI exists
+- border thickness is already a slider
+- jitter toggle already exists
+- live preview wiring exists
+- saved/generated frame rendering exists in the backend
+- profile and working-setting persistence already exist
+- imported asset support exists for backgrounds, frames, and corner graphics
+
+### Comment Generator
+
+- configurable buckets/fields exist
+- CRUD flows exist in the UI and backend
+- persisted comment-generator state exists
+- generator output is already connected to scheduler-side comment creation paths
+
+### Onboarding
+
+- onboarding and token-management code exists in the codebase
+- UI hooks and service plumbing exist
+- this is not the current implementation target
+- full Meta onboarding polish and rollout come last
+
+## Immediate Priorities
+
+### 1. Tune Frame Maker
+
+Focus on:
+
+- preview accuracy versus saved output
+- geometry and spacing quality
+- pattern quality and visual balance
+- imported asset behaviour across sessions
+- profile usability and settings clarity
+- eliminating awkward or redundant controls
+
+### 2. Tune Comment Generator
+
+Focus on:
+
+- bucket UX clarity
+- editing flow and save behaviour
+- output quality when generating first comments
+- scheduler integration edge cases
+- naming, ordering, and inclusion behaviour
+
+### 3. Harden local app behaviour
+
+Focus on:
+
+- persistence reliability
+- renderer/preload/backend interaction stability
+- status messaging
+- archive/backup/import-export sanity
+- reducing brittle UI behaviour before adding more product surface
+
+### 4. Refresh documentation as reality changes
+
+- keep the written state aligned with implemented behaviour
+- remove stale notes rather than stacking new ones on top
+
+### 5. Meta onboarding last
+
+When the app is tuned and stable, return to:
+
+- secure Meta OAuth flow
+- token storage and page management
+- diagnostics and permission validation
+- end-to-end publish validation against real credentials
+
+## What Is No Longer Current
+
+The following older assumptions should be treated as outdated:
+
+- Frame Maker is not merely preview-only planning work anymore
+- border-thickness slider and jitter toggle are not future scope items anymore
+- Meta onboarding is not the next milestone
+- the project should not be described as mostly scaffold-stage
+
+## Risks And Open Questions
+
+- some current repo changes are still uncommitted, so the app is mid-stream rather than at a settled release point
+- docs may drift quickly if tuning decisions keep happening only in code
+- imported asset persistence and render consistency still need practical verification
+- the Meta onboarding code may need re-evaluation later because it is being deferred while the rest of the app evolves
+
+## Working Rule
+
+For the current phase, treat Omlette as a local-first tuning job.
+Prefer improving the existing app behaviour over adding more unfinished surface area.
+Only after that should the project move into final Meta onboarding/token work.
+
+## Reference Docs
+
+When Omlette is ready to return to Meta onboarding work, start with:
+
+- `docs/meta-onboarding-wizard-spec.md`

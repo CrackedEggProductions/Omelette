@@ -7,10 +7,25 @@ const { URL } = require('url');
 const OnboardingManager = require('../../modules/onboarding/token-manager');
 const oauthClient = require('../../modules/onboarding/oauth-client');
 const FrameMakerSettings = require('../../modules/frame-maker/frame-maker');
+const {
+  DEFAULT_FRAME_OUTPUT,
+  buildFrameGeometry,
+  buildPatternMarkup,
+  clamp,
+  createSeededRandom,
+  escapeXml,
+  resolveExecutionPatterns,
+  resolveRecipeColors,
+  sanitizeFrameSettings
+} = require('../../modules/frame-maker/frame-render');
 const CommentGenerator = require('../../modules/comment-generator/comment-schema');
+const {
+  buildCategoryPublishConflictMessage,
+  findCategoryPublishForDay,
+  shouldUseLivePublish
+} = require('./publish-policy');
 const stateStore = require('./state-store');
 const ONBOARDING_DISABLED = process.env.OMLETTE_DISABLE_ONBOARDING !== '0';
-const DEFAULT_FRAME_OUTPUT = { width: 1600, height: 1045 };
 
 function resolveOmletteDataDir() {
   if (process.platform === 'win32' && process.env.APPDATA) {
@@ -23,70 +38,6 @@ function resolveOmletteDataDir() {
 }
 
 const FRAME_RENDER_DIR = path.join(resolveOmletteDataDir(), 'frame-renders');
-
-function clamp(value, min, max, fallback) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) {
-    return fallback;
-  }
-  return Math.min(max, Math.max(min, numeric));
-}
-
-function sanitizeFrameSettings(settings = {}) {
-  return {
-    builderMode: settings?.builderMode === 'advanced' ? 'advanced' : 'basic',
-    profileId: String(settings?.profileId || ''),
-    pattern_mode: String(settings?.pattern_mode || settings?.pattern || 'circles'),
-    backgroundBand: clamp(settings?.backgroundBand, 0, 120, 56),
-    borderMode: settings?.borderMode === 'none' ? 'none' : 'custom',
-    border_width: clamp(settings?.border_width, 1, 120, 24),
-    borderColor: String(settings?.borderColor || '#2F6BFF'),
-    backgroundColor: String(settings?.backgroundColor || '#F6F4EF'),
-    patternColor: String(settings?.patternColor || '#1E3A8A'),
-    patternColorSecondary: String(settings?.patternColorSecondary || '#60A5FA'),
-    patternDensity: clamp(settings?.patternDensity, 10, 100, 52),
-    backgroundAssetId: String(settings?.backgroundAssetId || ''),
-    frameAssetId: String(settings?.frameAssetId || ''),
-    cornerAssetId: String(settings?.cornerAssetId || ''),
-    iconCorner: String(settings?.iconCorner || 'top-right'),
-    iconPlacement: String(settings?.iconPlacement || 'half-overlap'),
-    iconScalePercent: clamp(settings?.iconScalePercent, 10, 100, 34),
-    iconOpacityPercent: clamp(settings?.iconOpacityPercent, 0, 100, 100),
-    jitterEnabled: Boolean(settings?.jitterEnabled)
-  };
-}
-
-function backgroundBandPixels(value) {
-  return clamp(value, 0, 120, 56);
-}
-
-function escapeXml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function createSeededRandom(seedInput) {
-  let seed = 0;
-  const source = String(seedInput || 'omlette-frame');
-  for (let index = 0; index < source.length; index += 1) {
-    seed = (seed * 31 + source.charCodeAt(index)) >>> 0;
-  }
-  if (seed === 0) {
-    seed = 0x12345678;
-  }
-  return () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 0x100000000;
-  };
-}
-
-function jitterOffset(random, span) {
-  return (random() * 2 - 1) * span;
-}
 
 function fileExtension(pathValue) {
   return path.extname(pathValue || '').toLowerCase();
@@ -124,193 +75,6 @@ function resolveSourceImageSize(inputPath) {
     }
   } catch {}
   return { width: DEFAULT_FRAME_OUTPUT.width, height: DEFAULT_FRAME_OUTPUT.height };
-}
-
-function buildFrameGeometry(sourceSize, settings) {
-  const maxBaseWidth = 1200;
-  const maxBaseHeight = 1200;
-  const sourceWidth = Math.max(1, Number(sourceSize?.width) || DEFAULT_FRAME_OUTPUT.width);
-  const sourceHeight = Math.max(1, Number(sourceSize?.height) || DEFAULT_FRAME_OUTPUT.height);
-  const scale = Math.min(maxBaseWidth / sourceWidth, maxBaseHeight / sourceHeight, 1);
-  const baseWidth = Math.max(280, Math.round(sourceWidth * scale));
-  const baseHeight = Math.max(280, Math.round(sourceHeight * scale));
-  const backgroundBand = backgroundBandPixels(settings.backgroundBand);
-  const borderThickness = settings.borderMode === 'none' ? 0 : clamp(settings.border_width, 1, 120, 24);
-  const outerWidth = baseWidth + (backgroundBand + borderThickness) * 2;
-  const outerHeight = baseHeight + (backgroundBand + borderThickness) * 2;
-  const outerX = Math.round((DEFAULT_FRAME_OUTPUT.width - outerWidth) / 2);
-  const outerY = Math.round((DEFAULT_FRAME_OUTPUT.height - outerHeight) / 2);
-  const borderX = outerX + backgroundBand;
-  const borderY = outerY + backgroundBand;
-  const borderWidth = outerWidth - backgroundBand * 2;
-  const borderHeight = outerHeight - backgroundBand * 2;
-  const imageX = borderX + borderThickness;
-  const imageY = borderY + borderThickness;
-  const imageWidth = borderWidth - borderThickness * 2;
-  const imageHeight = borderHeight - borderThickness * 2;
-  return {
-    backgroundBand,
-    borderThickness,
-    baseWidth,
-    baseHeight,
-    outerWidth,
-    outerHeight,
-    outerX,
-    outerY,
-    borderX,
-    borderY,
-    borderWidth,
-    borderHeight,
-    imageX,
-    imageY,
-    imageWidth,
-    imageHeight
-  };
-}
-
-function buildPatternMarkup(patternId, width, height, patternColor, density, patternColorSecondary = '#60A5FA') {
-  const normalizedDensity = clamp(density, 10, 100, 52);
-  const spacing = Math.max(14, 62 - normalizedDensity * 0.42);
-  const size = Math.max(8, 30 - normalizedDensity * 0.18);
-  const half = spacing / 2;
-  let shapes = '';
-  let patternWidth = spacing;
-  let patternHeight = spacing;
-  switch (patternId) {
-    case 'top-to-bottom-gradient':
-      return `<linearGradient id="${patternId}" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="${escapeXml(patternColor)}" /><stop offset="100%" stop-color="${escapeXml(patternColorSecondary)}" /></linearGradient>`;
-    case 'side-to-side-gradient':
-      return `<linearGradient id="${patternId}" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="${escapeXml(patternColor)}" /><stop offset="100%" stop-color="${escapeXml(patternColorSecondary)}" /></linearGradient>`;
-    case 'horizontal-stripes': {
-      const stripeHeight = Math.max(8, 34 - normalizedDensity * 0.22);
-      patternHeight = stripeHeight * 2;
-      patternWidth = Math.max(24, width);
-      shapes = `<rect width="${patternWidth}" height="${stripeHeight}" fill="${escapeXml(patternColor)}" />`;
-      break;
-    }
-    case 'vertical-stripes': {
-      const stripeWidth = Math.max(8, 34 - normalizedDensity * 0.22);
-      patternWidth = stripeWidth * 2;
-      patternHeight = Math.max(24, height);
-      shapes = `<rect width="${stripeWidth}" height="${patternHeight}" fill="${escapeXml(patternColor)}" />`;
-      break;
-    }
-    case 'diagonal-stripes': {
-      const stripeWidth = Math.max(10, 30 - normalizedDensity * 0.16);
-      patternWidth = stripeWidth * 4;
-      patternHeight = stripeWidth * 4;
-      shapes = [
-        `<path d="M -${stripeWidth} ${patternHeight} L ${patternWidth} -${stripeWidth}" stroke="${escapeXml(patternColor)}" stroke-width="${stripeWidth}" stroke-linecap="square" />`,
-        `<path d="M -${stripeWidth} ${patternHeight * 2} L ${patternWidth * 2} -${stripeWidth}" stroke="${escapeXml(patternColor)}" stroke-width="${stripeWidth}" stroke-linecap="square" />`
-      ].join('');
-      break;
-    }
-    case 'cross-lines': {
-      const lineGap = Math.max(14, 54 - normalizedDensity * 0.36);
-      const lineWidth = Math.max(1, 5 - normalizedDensity * 0.03);
-      patternWidth = lineGap;
-      patternHeight = lineGap;
-      shapes = [
-        `<path d="M 0 0 H ${lineGap} M 0 0 V ${lineGap}" stroke="${escapeXml(patternColor)}" stroke-width="${lineWidth}" />`
-      ].join('');
-      break;
-    }
-    case 'checkerboard': {
-      const tileSize = Math.max(16, 46 - normalizedDensity * 0.22);
-      patternWidth = tileSize * 2;
-      patternHeight = tileSize * 2;
-      shapes = [
-        `<rect width="${tileSize}" height="${tileSize}" fill="${escapeXml(patternColor)}" />`,
-        `<rect x="${tileSize}" y="${tileSize}" width="${tileSize}" height="${tileSize}" fill="${escapeXml(patternColor)}" />`
-      ].join('');
-      break;
-    }
-    case 'chevrons': {
-      const step = Math.max(24, 72 - normalizedDensity * 0.34);
-      const amplitude = Math.max(10, step * 0.32);
-      const strokeWidth = Math.max(3, 8 - normalizedDensity * 0.04);
-      patternWidth = step;
-      patternHeight = step;
-      shapes = `<path d="M 0 0 L ${step / 2} ${amplitude} L ${step} 0" fill="none" stroke="${escapeXml(patternColor)}" stroke-width="${strokeWidth}" />`;
-      break;
-    }
-    case 'sunburst': {
-      const radius = Math.max(width, height);
-      const spokeCount = Math.max(14, Math.round(normalizedDensity / 3));
-      const segments = [];
-      for (let spoke = 0; spoke < spokeCount; spoke += 1) {
-        const angle = (Math.PI * 2 * spoke) / spokeCount;
-        const x2 = width / 2 + Math.cos(angle) * radius;
-        const y2 = height / 2 + Math.sin(angle) * radius;
-        segments.push(`<line x1="${width / 2}" y1="${height / 2}" x2="${x2}" y2="${y2}" stroke="${escapeXml(patternColor)}" stroke-opacity="${(0.12 + (spoke % 2) * 0.08).toFixed(3)}" stroke-width="${Math.max(14, radius / 16)}" />`);
-      }
-      patternWidth = width;
-      patternHeight = height;
-      shapes = segments.join('');
-      break;
-    }
-    case 'concentric-rings': {
-      const radiusStep = Math.max(18, 66 - normalizedDensity * 0.3);
-      const rings = [];
-      for (let radius = radiusStep; radius < Math.max(width, height); radius += radiusStep) {
-        const opacity = Math.max(0.12, 0.4 - radius / Math.max(width, height) * 0.25);
-        rings.push(`<circle cx="${width / 2}" cy="${height / 2}" r="${radius}" fill="none" stroke="${escapeXml(patternColor)}" stroke-opacity="${opacity.toFixed(3)}" stroke-width="${Math.max(8, 22 - normalizedDensity * 0.12)}" />`);
-      }
-      patternWidth = width;
-      patternHeight = height;
-      shapes = rings.join('');
-      break;
-    }
-    case 'speckles': {
-      const count = Math.max(90, normalizedDensity * 7);
-      const dotSize = Math.max(2, 7 - normalizedDensity * 0.03);
-      const dots = [];
-      for (let index = 0; index < count; index += 1) {
-        const x = (((index * 47) % 1000) / 1000) * width;
-        const y = (((index * 91) % 1000) / 1000) * height;
-        const radius = dotSize * (0.35 + (((index * 17) % 100) / 100));
-        const opacity = 0.18 + ((((index * 13) % 100) / 100) * 0.42);
-        dots.push(`<circle cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="${radius.toFixed(2)}" fill="${escapeXml(patternColor)}" fill-opacity="${opacity.toFixed(3)}" />`);
-      }
-      patternWidth = width;
-      patternHeight = height;
-      shapes = dots.join('');
-      break;
-    }
-    case 'woven-dash': {
-      const gap = Math.max(20, 58 - normalizedDensity * 0.34);
-      const dash = Math.max(10, 26 - normalizedDensity * 0.12);
-      const strokeWidth = Math.max(2, 7 - normalizedDensity * 0.04);
-      patternWidth = gap;
-      patternHeight = gap;
-      shapes = [
-        `<line x1="${gap / 2 - dash / 2}" y1="${gap / 2}" x2="${gap / 2 + dash / 2}" y2="${gap / 2}" stroke="${escapeXml(patternColor)}" stroke-width="${strokeWidth}" stroke-linecap="round" />`,
-        `<line x1="${gap / 2}" y1="${gap / 2 - dash / 2}" x2="${gap / 2}" y2="${gap / 2 + dash / 2}" stroke="${escapeXml(patternColor)}" stroke-width="${strokeWidth}" stroke-linecap="round" />`
-      ].join('');
-      break;
-    }
-    case 'squares':
-      shapes = `<rect x="${half - size / 2}" y="${half - size / 2}" width="${size}" height="${size}" fill="${escapeXml(patternColor)}" />`;
-      break;
-    case 'triangles':
-      shapes = `<path d="M ${half} ${half - size / 1.1} L ${half - size / 1.1} ${half + size / 1.1} L ${half + size / 1.1} ${half + size / 1.1} Z" fill="${escapeXml(patternColor)}" />`;
-      break;
-    case 'diamonds':
-      shapes = `<path d="M ${half} ${half - size / 1.35} L ${half + size / 1.35} ${half} L ${half} ${half + size / 1.35} L ${half - size / 1.35} ${half} Z" fill="${escapeXml(patternColor)}" />`;
-      break;
-    case 'hearts':
-      shapes = `<path d="M ${half} ${half + size * 0.42} C ${half + size * 0.9} ${half - size * 0.12}, ${half + size * 0.9} ${half - size * 0.92}, ${half} ${half - size * 0.58} C ${half - size * 0.9} ${half - size * 0.92}, ${half - size * 0.9} ${half - size * 0.12}, ${half} ${half + size * 0.42} Z" fill="${escapeXml(patternColor)}" />`;
-      break;
-    case 'stars':
-      shapes = `<path d="M ${half} ${half - size * 0.52} L ${half + size * 0.14} ${half - size * 0.16} L ${half + size * 0.52} ${half - size * 0.16} L ${half + size * 0.22} ${half + size * 0.06} L ${half + size * 0.34} ${half + size * 0.44} L ${half} ${half + size * 0.22} L ${half - size * 0.34} ${half + size * 0.44} L ${half - size * 0.22} ${half + size * 0.06} L ${half - size * 0.52} ${half - size * 0.16} L ${half - size * 0.14} ${half - size * 0.16} Z" fill="${escapeXml(patternColor)}" />`;
-      break;
-    case 'circles':
-    default:
-      shapes = `<circle cx="${half}" cy="${half}" r="${size / 2}" fill="${escapeXml(patternColor)}" />`;
-      break;
-  }
-
-  return `<pattern id="${patternId}" patternUnits="userSpaceOnUse" width="${patternWidth}" height="${patternHeight}">${shapes}</pattern>`;
 }
 
 class BackendService {
@@ -384,6 +148,11 @@ class BackendService {
     return this.onboarding.getConfig();
   }
 
+  async getOnboardingDiagnostics() {
+    await this.ensureReady();
+    return this.onboarding.getDiagnostics();
+  }
+
   async startOnboardingWizard(payload) {
     await this.ensureReady();
     if (ONBOARDING_DISABLED) {
@@ -401,6 +170,20 @@ class BackendService {
   async fetchPageList() {
     await this.ensureReady();
     return this.onboarding.fetchPageList();
+  }
+
+  async saveOnboardingPageSelection(payload) {
+    await this.ensureReady();
+    if (ONBOARDING_DISABLED) {
+      return { ok: false, message: 'Onboarding is currently disabled.' };
+    }
+    const result = await this.onboarding.selectPages(payload);
+    const statusSnapshot = await this.testAllConnections();
+    return {
+      ...result,
+      pages: statusSnapshot.pages,
+      statuses: statusSnapshot.results
+    };
   }
 
   async testConnection() {
@@ -481,7 +264,11 @@ class BackendService {
       await oauthClient.fetchJson(target.toString());
       return { pageId: page.id, ok: true, message: 'Page token validated.', pageName: page.name };
     } catch (error) {
-      return { pageId: page.id, ok: false, message: error.message || 'Validation failed.', pageName: page.name };
+      const isOAuthError = Number(error?.payload?.error?.code) === 190;
+      const message = isOAuthError
+        ? 'Meta rejected this token. Reconnect Meta to refresh Page access.'
+        : (error.message || 'Validation failed.');
+      return { pageId: page.id, ok: false, message, pageName: page.name };
     }
   }
 
@@ -566,7 +353,7 @@ class BackendService {
     await this._ensureCommentFields();
     const comment = this.commentGenerator.randomComment();
     await this.persistCommentState();
-    return { comment: comment || 'Omlette comment placeholder.' };
+    return { comment: comment || "" };
   }
 
   async publishQueueItemNow(queueItemId) {
@@ -576,8 +363,21 @@ class BackendService {
     if (!item) {
       throw new Error('Queue item not found.');
     }
+    if (item.status === 'published' && (item.publishedPostId || item.publishedObjectId)) {
+      return { ok: true, postId: item.publishedPostId || item.publishedObjectId };
+    }
+    const existingPublish = findCategoryPublishForDay(this.rendererState.queueItems, {
+      pageId: item.pageId,
+      categoryId: item.categoryId,
+      excludeQueueItemId: item.id
+    });
+    if (existingPublish) {
+      item.errorMessage = buildCategoryPublishConflictMessage(existingPublish);
+      this.rendererState = await stateStore.saveRendererState(this.rendererState);
+      throw new Error(item.errorMessage);
+    }
     const token = this.pageTokens.get(item.pageId);
-    const shouldCallGraph = !ONBOARDING_DISABLED && Boolean(token);
+    const shouldCallGraph = shouldUseLivePublish({ onboardingDisabled: ONBOARDING_DISABLED, token });
     if (!shouldCallGraph) {
       item.publishedPostId = item.publishedPostId || `local-${item.id}`;
       item.status = 'published';
@@ -661,55 +461,32 @@ class BackendService {
 
     const settings = sanitizeFrameSettings(payload.settings || {});
     const sourceSize = resolveSourceImageSize(inputPath);
-    const geometry = buildFrameGeometry(sourceSize, settings);
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const baseName = safeOutputBaseName(inputPath);
-    const random = createSeededRandom(
-      settings.jitterEnabled
-        ? `${inputPath}:${timestamp}:${mode}:${Math.random()}`
-        : `${inputPath}:${settings.pattern_mode}:${mode}`
-    );
-
-    const jitter = settings.jitterEnabled
-      ? {
-          backgroundBand: Math.round(jitterOffset(random, 6)),
-          borderWidth: Math.round(jitterOffset(random, 5)),
-          patternDensity: Math.round(jitterOffset(random, 10)),
-          iconScale: jitterOffset(random, 4),
-          iconOpacity: jitterOffset(random, 10),
-          iconX: jitterOffset(random, 12),
-          iconY: jitterOffset(random, 12)
-        }
-      : {
-          backgroundBand: 0,
-          borderWidth: 0,
-          patternDensity: 0,
-          iconScale: 0,
-          iconOpacity: 0,
-          iconX: 0,
-          iconY: 0
-        };
-
+    const executionSeed = mode === 'preview'
+      ? (settings.recipeShuffleSeed || `${inputPath}:${settings.pattern_mode}:${settings.selectedPatternNames?.join(',')}:${settings.borderColors?.join(',')}:${settings.backgroundColors?.join(',')}:${settings.patternColors?.join(',')}`)
+      : (settings.recipeShuffleSeed || `${inputPath}:${timestamp}:${mode}:${Math.random()}`);
+    const recipeColors = resolveRecipeColors(settings, executionSeed);
+    const executionPatterns = resolveExecutionPatterns(settings, executionSeed);
     const renderSettings = {
       ...settings,
-      backgroundBand: clamp(settings.backgroundBand + jitter.backgroundBand, 0, 120, settings.backgroundBand),
-      border_width: clamp(settings.border_width + jitter.borderWidth, 1, 120, settings.border_width),
-      patternDensity: clamp(settings.patternDensity + jitter.patternDensity, 10, 100, settings.patternDensity),
-      iconScalePercent: clamp(settings.iconScalePercent + jitter.iconScale, 10, 100, settings.iconScalePercent),
-      iconOpacityPercent: clamp(settings.iconOpacityPercent + jitter.iconOpacity, 0, 100, settings.iconOpacityPercent)
+      backgroundColor: recipeColors.backgroundColor,
+      borderColor: recipeColors.borderColor,
+      patternColor: recipeColors.patternColor,
+      patternColorSecondary: recipeColors.patternGradientColor
     };
     const renderGeometry = buildFrameGeometry(sourceSize, renderSettings);
 
     const sourceDataUrl = await fileToDataUrl(inputPath);
     const defs = [];
     const body = [];
-    const normalizedPattern = renderSettings.pattern_mode || 'circles';
+    const usedPatternLabel = executionPatterns[0] || renderSettings.pattern_mode || 'circles';
 
     body.push(`<rect width="${DEFAULT_FRAME_OUTPUT.width}" height="${DEFAULT_FRAME_OUTPUT.height}" fill="#FFFFFF" />`);
 
     if (renderGeometry.backgroundBand > 0) {
       defs.push(buildPatternMarkup(
-        normalizedPattern,
+        usedPatternLabel,
         DEFAULT_FRAME_OUTPUT.width,
         DEFAULT_FRAME_OUTPUT.height,
         renderSettings.patternColor,
@@ -717,10 +494,7 @@ class BackendService {
         renderSettings.patternColorSecondary
       ));
       body.push(`<rect x="${renderGeometry.outerX}" y="${renderGeometry.outerY}" width="${renderGeometry.outerWidth}" height="${renderGeometry.outerHeight}" fill="${escapeXml(renderSettings.backgroundColor)}" />`);
-      const patternFill = normalizedPattern === 'top-to-bottom-gradient' || normalizedPattern === 'side-to-side-gradient'
-        ? `url(#${normalizedPattern})`
-        : `url(#${normalizedPattern})`;
-      body.push(`<rect x="${renderGeometry.outerX}" y="${renderGeometry.outerY}" width="${renderGeometry.outerWidth}" height="${renderGeometry.outerHeight}" fill="${patternFill}" />`);
+      body.push(`<rect x="${renderGeometry.outerX}" y="${renderGeometry.outerY}" width="${renderGeometry.outerWidth}" height="${renderGeometry.outerHeight}" fill="url(#${usedPatternLabel})" />`);
       body.push(`<rect x="${renderGeometry.borderX}" y="${renderGeometry.borderY}" width="${renderGeometry.borderWidth}" height="${renderGeometry.borderHeight}" fill="#FFFFFF" />`);
     }
 
@@ -732,22 +506,6 @@ class BackendService {
     defs.push(`<clipPath id="${imageClipId}"><rect x="${renderGeometry.imageX}" y="${renderGeometry.imageY}" width="${renderGeometry.imageWidth}" height="${renderGeometry.imageHeight}" rx="4" ry="4" /></clipPath>`);
     body.push(`<rect x="${renderGeometry.imageX}" y="${renderGeometry.imageY}" width="${renderGeometry.imageWidth}" height="${renderGeometry.imageHeight}" fill="#FFFFFF" />`);
     body.push(`<image href="${sourceDataUrl}" x="${renderGeometry.imageX}" y="${renderGeometry.imageY}" width="${renderGeometry.imageWidth}" height="${renderGeometry.imageHeight}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${imageClipId})" />`);
-
-    const backgroundAsset = this.frameMaker.backgrounds.find((entry) => entry.id === renderSettings.backgroundAssetId);
-    if (backgroundAsset?.path) {
-      try {
-        const backgroundDataUrl = await fileToDataUrl(backgroundAsset.path);
-        body.push(`<image href="${backgroundDataUrl}" x="${renderGeometry.outerX}" y="${renderGeometry.outerY}" width="${renderGeometry.outerWidth}" height="${renderGeometry.outerHeight}" preserveAspectRatio="xMidYMid slice" opacity="0.34" />`);
-      } catch {}
-    }
-
-    const frameAsset = this.frameMaker.frames.find((entry) => entry.id === renderSettings.frameAssetId);
-    if (frameAsset?.path) {
-      try {
-        const frameDataUrl = await fileToDataUrl(frameAsset.path);
-        body.push(`<image href="${frameDataUrl}" x="${renderGeometry.outerX}" y="${renderGeometry.outerY}" width="${renderGeometry.outerWidth}" height="${renderGeometry.outerHeight}" preserveAspectRatio="xMidYMid meet" />`);
-      } catch {}
-    }
 
     const cornerAsset = this.frameMaker.cornerIcons.find((entry) => entry.id === renderSettings.cornerAssetId);
     if (cornerAsset?.path) {
@@ -780,7 +538,7 @@ class BackendService {
         }
 
         body.push(
-          `<image href="${cornerDataUrl}" x="${(iconX + jitter.iconX).toFixed(2)}" y="${(iconY + jitter.iconY).toFixed(2)}" width="${iconSize.toFixed(2)}" height="${iconSize.toFixed(2)}" preserveAspectRatio="xMidYMid meet" opacity="${(renderSettings.iconOpacityPercent / 100).toFixed(3)}" />`
+          `<image href="${cornerDataUrl}" x="${iconX.toFixed(2)}" y="${iconY.toFixed(2)}" width="${iconSize.toFixed(2)}" height="${iconSize.toFixed(2)}" preserveAspectRatio="xMidYMid meet" opacity="${(renderSettings.iconOpacityPercent / 100).toFixed(3)}" />`
         );
       } catch {}
     }
@@ -807,7 +565,7 @@ class BackendService {
     return {
       outputPath,
       outputFormat,
-      usedPattern: normalizedPattern,
+      usedPattern: usedPatternLabel,
       saved: mode !== 'preview',
       settings: renderSettings
     };
@@ -955,7 +713,7 @@ class BackendService {
   }
 
   async _ensureCommentFields() {
-    if (this.commentGenerator.fields.length === 0) {
+    if ((this.commentGenerator.snapshot?.() || []).length === 0) {
       const defaultState = await stateStore.loadCommentState();
       this.commentGenerator.hydrate(defaultState.fields || defaultState);
     }
@@ -970,7 +728,12 @@ class BackendService {
   async addCommentField(name, entries = []) {
     await this.ensureReady();
     await this._ensureCommentFields();
-    const field = this.commentGenerator.addField(name, entries);
+    const field = this.commentGenerator.addBucket(name, { alwaysInclude: true });
+    if (Array.isArray(entries)) {
+      entries.forEach((entry) => {
+        this.commentGenerator.addEntry(field.id, entry);
+      });
+    }
     await this.persistCommentState();
     return field;
   }
@@ -983,6 +746,46 @@ class BackendService {
       await this.persistCommentState();
     }
     return result;
+  }
+
+  async updateCommentField(fieldId, updates) {
+    await this.ensureReady();
+    await this._ensureCommentFields();
+    const result = this.commentGenerator.updateBucket(fieldId, updates);
+    if (result) {
+      await this.persistCommentState();
+    }
+    return result;
+  }
+
+  async removeCommentField(fieldId) {
+    await this.ensureReady();
+    await this._ensureCommentFields();
+    const removed = this.commentGenerator.removeBucket(fieldId);
+    if (removed) {
+      await this.persistCommentState();
+    }
+    return removed;
+  }
+
+  async updateCommentEntry(fieldId, entryId, updates) {
+    await this.ensureReady();
+    await this._ensureCommentFields();
+    const result = this.commentGenerator.updateEntry(fieldId, entryId, updates);
+    if (result) {
+      await this.persistCommentState();
+    }
+    return result;
+  }
+
+  async removeCommentEntry(fieldId, entryId) {
+    await this.ensureReady();
+    await this._ensureCommentFields();
+    const removed = this.commentGenerator.removeEntry(fieldId, entryId);
+    if (removed) {
+      await this.persistCommentState();
+    }
+    return removed;
   }
 }
 

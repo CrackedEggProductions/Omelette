@@ -3,4 +3,5 @@ node_modules/
 config/
 dist/
 build/
+Archive/
 *.log

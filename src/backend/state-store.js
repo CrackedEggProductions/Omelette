@@ -1,10 +1,36 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { defaultPatterns, defaultWorkingSettings } = require('../../modules/frame-maker/frame-contract');
+const { createDefaultArchiveSettings, normalizeArchiveSettings } = require('../shared/archive-settings');
 
-const CONFIG_DIR = path.join(__dirname, '..', 'config');
-const STATE_FILE = path.join(CONFIG_DIR, 'omlette-state.json');
-const BACKUP_DIR = path.join(CONFIG_DIR, 'backups');
 let writeChain = Promise.resolve();
+
+function resolveOmletteDataDir() {
+  if (process.platform === 'win32' && process.env.APPDATA) {
+    return path.join(process.env.APPDATA, 'Omlette');
+  }
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', 'Omlette');
+  }
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'Omlette');
+}
+
+function resolveStoragePaths() {
+  const defaultConfigDir = path.join(resolveOmletteDataDir(), 'config');
+  const configDir = process.env.OMLETTE_CONFIG_DIR
+    ? path.resolve(process.env.OMLETTE_CONFIG_DIR)
+    : defaultConfigDir;
+  return {
+    configDir,
+    stateFile: process.env.OMLETTE_STATE_FILE
+      ? path.resolve(process.env.OMLETTE_STATE_FILE)
+      : path.join(configDir, 'omlette-state.json'),
+    backupDir: process.env.OMLETTE_BACKUP_DIR
+      ? path.resolve(process.env.OMLETTE_BACKUP_DIR)
+      : path.join(configDir, 'backups')
+  };
+}
 
 function createDefaultRenderer() {
   return {
@@ -15,14 +41,8 @@ function createDefaultRenderer() {
       appSecret: '',
       redirectUri: 'https://www.facebook.com/connect/login_success.html',
       theme: 'light',
-      archive: {
-        enabled: false,
-        profile: 'basic',
-        transferMode: 'copy',
-        customDirectory: '',
-        autoClearDays: 0,
-        lastAutoClearAt: ''
-      },
+      calendarViewMode: 'month',
+      archive: createDefaultArchiveSettings(),
       defaultPageId: '',
       recentEmojis: [],
       pages: []
@@ -36,26 +56,7 @@ function createDefaultRenderer() {
 function createDefaultFrameState() {
   return {
     palettes: [],
-    patterns: [
-      { name: 'circles', label: 'Circles', family: 'shapes', description: 'Repeated circular dots across the frame', locked: false },
-      { name: 'squares', label: 'Squares', family: 'shapes', description: 'Repeated square tiles across the frame', locked: false },
-      { name: 'triangles', label: 'Triangles', family: 'shapes', description: 'Repeated triangle motifs across the frame', locked: false },
-      { name: 'diamonds', label: 'Diamonds', family: 'shapes', description: 'Tilted diamond tiles laid out on a grid', locked: false },
-      { name: 'horizontal-stripes', label: 'Horizontal Stripes', family: 'lines', description: 'Repeated horizontal stripe bands', locked: false },
-      { name: 'vertical-stripes', label: 'Vertical Stripes', family: 'lines', description: 'Repeated vertical stripe bands', locked: false },
-      { name: 'diagonal-stripes', label: 'Diagonal Stripes', family: 'lines', description: 'Repeating diagonal stripe bands', locked: false },
-      { name: 'cross-lines', label: 'Cross Lines', family: 'lines', description: 'Thin crossing linework across the frame', locked: false },
-      { name: 'checkerboard', label: 'Checkerboard', family: 'geometry', description: 'Offset checks for a tiled geometric look', locked: false },
-      { name: 'chevrons', label: 'Chevrons', family: 'geometry', description: 'Stacked zig-zag chevrons across the frame', locked: false },
-      { name: 'top-to-bottom-gradient', label: 'Top to Bottom Gradient', family: 'gradients', description: 'A vertical gradient blend from the first pattern colour to the second', locked: false },
-      { name: 'side-to-side-gradient', label: 'Side to Side Gradient', family: 'gradients', description: 'A horizontal gradient blend from the first pattern colour to the second', locked: false },
-      { name: 'sunburst', label: 'Sunburst', family: 'gradients', description: 'Radiating spokes from the centre of the frame', locked: false },
-      { name: 'concentric-rings', label: 'Concentric Rings', family: 'gradients', description: 'Soft ring bands moving outward from the centre', locked: false },
-      { name: 'speckles', label: 'Speckles', family: 'textures', description: 'Small scattered paint-speckle texture', locked: false },
-      { name: 'woven-dash', label: 'Woven Dash', family: 'textures', description: 'Short woven dashes for a fabric-like surface', locked: false },
-      { name: 'hearts', label: 'Hearts', family: 'cute', description: 'Small repeated heart motifs', locked: false },
-      { name: 'stars', label: 'Stars', family: 'cute', description: 'Tiny repeated star motifs', locked: false }
-    ],
+    patterns: defaultPatterns(),
     backgrounds: [],
     frames: [],
     cornerIcons: [],
@@ -67,55 +68,26 @@ function createDefaultFrameState() {
     selectedCornerIconId: '',
     selectedProfileId: '',
     builderMode: 'basic',
-    workingSettings: {
-      builderMode: 'basic',
-      backgroundBand: 56,
-      borderMode: 'custom',
-      pattern_mode: 'circles',
-      border_width: 24,
-      borderColor: '#2F6BFF',
-      backgroundColor: '#F6F4EF',
-      patternColor: '#1E3A8A',
-      patternColorSecondary: '#60A5FA',
-      patternDensity: 52,
-      profileId: '',
-      backgroundAssetId: '',
-      frameAssetId: '',
-      cornerAssetId: '',
-      iconCorner: 'top-right',
-      iconPlacement: 'half-overlap',
-      iconScalePercent: 34,
-      iconOpacityPercent: 100,
-      jitterEnabled: false
-    }
+    workingSettings: defaultWorkingSettings()
   };
 }
 
 function createDefaultCommentState() {
   return {
-    fields: [
-      {
-        id: 1,
-        name: 'Launch Comments',
-        entries: ['What a launch!', 'Excited for Omlette', 'Cracked Egg vibes only.']
-      },
-      {
-        id: 2,
-        name: 'Follow Ups',
-        entries: []
-      }
-    ]
+    fields: []
   };
 }
 
 async function ensureDirs() {
-  await fs.promises.mkdir(CONFIG_DIR, { recursive: true });
-  await fs.promises.mkdir(BACKUP_DIR, { recursive: true });
+  const { configDir, backupDir } = resolveStoragePaths();
+  await fs.promises.mkdir(configDir, { recursive: true });
+  await fs.promises.mkdir(backupDir, { recursive: true });
 }
 
 async function readStateFile() {
+  const { stateFile } = resolveStoragePaths();
   try {
-    const raw = await fs.promises.readFile(STATE_FILE, 'utf8');
+    const raw = await fs.promises.readFile(stateFile, 'utf8');
     return JSON.parse(raw);
   } catch (error) {
     if (error.code === 'ENOENT') {
@@ -127,26 +99,14 @@ async function readStateFile() {
 
 async function writeStateFile(payload) {
   await ensureDirs();
-  const tempPath = `${STATE_FILE}.tmp`;
+  const { stateFile } = resolveStoragePaths();
+  const tempPath = `${stateFile}.tmp`;
   await fs.promises.writeFile(tempPath, JSON.stringify(payload, null, 2), 'utf8');
-  await fs.promises.rename(tempPath, STATE_FILE);
+  await fs.promises.rename(tempPath, stateFile);
 }
 
 function normalizeFullState(candidate) {
-  const rawArchive = candidate?.renderer?.settings?.archive || {};
-  const normalizedArchive = {
-    ...createDefaultRenderer().settings.archive,
-    ...rawArchive
-  };
-  if (!normalizedArchive.profile) {
-    normalizedArchive.profile = rawArchive.directory || rawArchive.mode === 'move' ? 'advanced' : 'basic';
-  }
-  if (!normalizedArchive.transferMode) {
-    normalizedArchive.transferMode = rawArchive.mode === 'move' ? 'move' : 'copy';
-  }
-  if (!normalizedArchive.customDirectory) {
-    normalizedArchive.customDirectory = String(rawArchive.customDirectory || rawArchive.directory || '').trim();
-  }
+  const normalizedArchive = normalizeArchiveSettings(candidate?.renderer?.settings?.archive || {});
   return {
     renderer: candidate?.renderer && typeof candidate.renderer === 'object'
       ? {
@@ -257,23 +217,25 @@ async function saveCommentState(commentState) {
 
 async function exportBackup() {
   await ensureDirs();
+  const { backupDir } = resolveStoragePaths();
   const current = await loadFullState();
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupPath = path.join(BACKUP_DIR, `omlette-backup-${timestamp}.json`);
+  const backupPath = path.join(backupDir, `omlette-backup-${timestamp}.json`);
   await fs.promises.writeFile(backupPath, JSON.stringify(current, null, 2));
   return { path: backupPath };
 }
 
 async function importBackup(backupPath) {
   await ensureDirs();
+  const { backupDir } = resolveStoragePaths();
   let source = backupPath;
   if (!source) {
-    const files = await fs.promises.readdir(BACKUP_DIR).catch(() => []);
+    const files = await fs.promises.readdir(backupDir).catch(() => []);
     const candidates = files.filter((name) => name.endsWith('.json')).sort().reverse();
     if (candidates.length === 0) {
       return { canceled: true, message: 'No backups found.' };
     }
-    source = path.join(BACKUP_DIR, candidates[0]);
+    source = path.join(backupDir, candidates[0]);
   }
   const raw = await fs.promises.readFile(source, 'utf8');
   const parsedJson = JSON.parse(raw);

@@ -1,64 +1,10 @@
-const LEGACY_PATTERN_ALIASES = {
-  dots: 'circles',
-  stripes: 'horizontal-stripes'
-};
-
-const DEFAULT_PATTERNS = [
-  { name: 'circles', label: 'Circles', family: 'shapes', description: 'Repeated circular dots across the frame', locked: false },
-  { name: 'squares', label: 'Squares', family: 'shapes', description: 'Repeated square tiles across the frame', locked: false },
-  { name: 'triangles', label: 'Triangles', family: 'shapes', description: 'Repeated triangle motifs across the frame', locked: false },
-  { name: 'diamonds', label: 'Diamonds', family: 'shapes', description: 'Tilted diamond tiles laid out on a grid', locked: false },
-  { name: 'horizontal-stripes', label: 'Horizontal Stripes', family: 'lines', description: 'Repeated horizontal stripe bands', locked: false },
-  { name: 'vertical-stripes', label: 'Vertical Stripes', family: 'lines', description: 'Repeated vertical stripe bands', locked: false },
-  { name: 'diagonal-stripes', label: 'Diagonal Stripes', family: 'lines', description: 'Repeating diagonal stripe bands', locked: false },
-  { name: 'cross-lines', label: 'Cross Lines', family: 'lines', description: 'Thin crossing linework across the frame', locked: false },
-  { name: 'checkerboard', label: 'Checkerboard', family: 'geometry', description: 'Offset checks for a tiled geometric look', locked: false },
-  { name: 'chevrons', label: 'Chevrons', family: 'geometry', description: 'Stacked zig-zag chevrons across the frame', locked: false },
-  { name: 'top-to-bottom-gradient', label: 'Top to Bottom Gradient', family: 'gradients', description: 'A vertical gradient blend from the first pattern colour to the second', locked: false },
-  { name: 'side-to-side-gradient', label: 'Side to Side Gradient', family: 'gradients', description: 'A horizontal gradient blend from the first pattern colour to the second', locked: false },
-  { name: 'sunburst', label: 'Sunburst', family: 'gradients', description: 'Radiating spokes from the centre of the frame', locked: false },
-  { name: 'concentric-rings', label: 'Concentric Rings', family: 'gradients', description: 'Soft ring bands moving outward from the centre', locked: false },
-  { name: 'speckles', label: 'Speckles', family: 'textures', description: 'Small scattered paint-speckle texture', locked: false },
-  { name: 'woven-dash', label: 'Woven Dash', family: 'textures', description: 'Short woven dashes for a fabric-like surface', locked: false },
-  { name: 'hearts', label: 'Hearts', family: 'cute', description: 'Small repeated heart motifs', locked: false },
-  { name: 'stars', label: 'Stars', family: 'cute', description: 'Tiny repeated star motifs', locked: false }
-];
-
-function defaultWorkingSettings() {
-  return {
-    builderMode: 'basic',
-    backgroundBand: 56,
-    borderMode: 'custom',
-    pattern_mode: 'circles',
-    border_width: 24,
-    borderColor: '#2F6BFF',
-    backgroundColor: '#F6F4EF',
-    patternColor: '#1E3A8A',
-    patternColorSecondary: '#60A5FA',
-    patternDensity: 52,
-    profileId: '',
-    backgroundAssetId: '',
-    frameAssetId: '',
-    cornerAssetId: '',
-    iconCorner: 'top-right',
-    iconPlacement: 'half-overlap',
-    iconScalePercent: 34,
-    iconOpacityPercent: 100,
-    jitterEnabled: false
-  };
-}
-
-function normalizePatternEntry(entry = {}) {
-  const nextName = LEGACY_PATTERN_ALIASES[entry.name] || entry.name || DEFAULT_PATTERNS[0].name;
-  const fallback = DEFAULT_PATTERNS.find((pattern) => pattern.name === nextName);
-  return {
-    name: nextName,
-    label: entry.label || fallback?.label || nextName,
-    family: entry.family || fallback?.family || 'custom',
-    description: entry.description || fallback?.description || '',
-    locked: Boolean(entry.locked)
-  };
-}
+const {
+  defaultPatterns,
+  defaultWorkingSettings,
+  normalizePatternEntry,
+  normalizePatternName,
+  normalizeWorkingSettings
+} = require('./frame-contract');
 
 function normalizeGraphicEntry(type, entry = {}) {
   return {
@@ -81,26 +27,10 @@ function normalizeProfileEntry(entry = {}) {
   };
 }
 
-function normalizeWorkingSettings(settings = {}) {
-  return {
-    ...defaultWorkingSettings(),
-    ...(settings && typeof settings === 'object' ? settings : {}),
-    builderMode: settings?.builderMode === 'advanced' ? 'advanced' : 'basic',
-    borderMode: settings?.borderMode === 'none' ? 'none' : 'custom',
-    backgroundBand: Math.max(0, Number(settings?.backgroundBand) || defaultWorkingSettings().backgroundBand),
-    border_width: Math.max(1, Number(settings?.border_width) || defaultWorkingSettings().border_width),
-    patternDensity: Math.max(10, Number(settings?.patternDensity) || defaultWorkingSettings().patternDensity),
-    iconScalePercent: Math.max(10, Number(settings?.iconScalePercent) || defaultWorkingSettings().iconScalePercent),
-    iconOpacityPercent: Math.max(0, Math.min(100, Number(settings?.iconOpacityPercent) || defaultWorkingSettings().iconOpacityPercent)),
-    patternColorSecondary: String(settings?.patternColorSecondary || defaultWorkingSettings().patternColorSecondary),
-    jitterEnabled: Boolean(settings?.jitterEnabled)
-  };
-}
-
 class FrameMakerSettings {
   constructor() {
     this.palettes = [];
-    this.patterns = DEFAULT_PATTERNS.map((entry) => ({ ...entry }));
+    this.patterns = defaultPatterns();
     this.backgrounds = [];
     this.frames = [];
     this.cornerIcons = [];
@@ -125,14 +55,14 @@ class FrameMakerSettings {
     if (Array.isArray(state.patterns) && state.patterns.length > 0) {
       const savedPatterns = state.patterns.map((entry) => normalizePatternEntry(entry));
       const byName = new Map(savedPatterns.map((entry) => [entry.name, entry]));
-      DEFAULT_PATTERNS.forEach((pattern) => {
+      defaultPatterns().forEach((pattern) => {
         if (!byName.has(pattern.name)) {
           byName.set(pattern.name, { ...pattern });
         }
       });
       this.patterns = Array.from(byName.values());
     } else {
-      this.patterns = DEFAULT_PATTERNS.map((entry) => ({ ...entry }));
+      this.patterns = defaultPatterns();
     }
 
     if (Array.isArray(state.palettes)) {
@@ -164,7 +94,7 @@ class FrameMakerSettings {
     }
 
     if (state.selectedPattern) {
-      const selectedName = LEGACY_PATTERN_ALIASES[state.selectedPattern] || state.selectedPattern;
+      const selectedName = normalizePatternName(state.selectedPattern);
       this.selectedPattern = this.patterns.find((entry) => entry.name === selectedName) || this.patterns[0];
     }
 
@@ -174,6 +104,12 @@ class FrameMakerSettings {
     this.selectedProfileId = String(state.selectedProfileId || '');
     this.builderMode = state.builderMode === 'advanced' ? 'advanced' : 'basic';
     this.workingSettings = normalizeWorkingSettings(state.workingSettings || {});
+    const primaryPatternName = Array.isArray(state.workingSettings?.selectedPatternNames) && state.workingSettings.selectedPatternNames.length
+      ? this.workingSettings.selectedPatternNames[0]
+      : '';
+    if (primaryPatternName) {
+      this.selectedPattern = this.patterns.find((entry) => entry.name === primaryPatternName) || this.selectedPattern;
+    }
   }
 
   snapshot() {
@@ -242,8 +178,10 @@ class FrameMakerSettings {
   }
 
   setSelectedPattern(name) {
-    const selectedName = LEGACY_PATTERN_ALIASES[name] || name;
+    const selectedName = normalizePatternName(name);
     this.selectedPattern = this.patterns.find((entry) => entry.name === selectedName) || this.selectedPattern;
+    this.workingSettings.pattern_mode = this.selectedPattern?.name || this.workingSettings.pattern_mode;
+    this.workingSettings.selectedPatternNames = [this.workingSettings.pattern_mode];
     return this.selectedPattern;
   }
 
@@ -337,6 +275,12 @@ class FrameMakerSettings {
     }
     if (this.workingSettings.profileId) {
       this.selectedProfileId = String(this.workingSettings.profileId);
+    }
+    const primaryPatternName = Array.isArray(settings?.selectedPatternNames) && settings.selectedPatternNames.length
+      ? this.workingSettings.selectedPatternNames?.[0]
+      : '';
+    if (primaryPatternName) {
+      this.selectedPattern = this.patterns.find((entry) => entry.name === primaryPatternName) || this.selectedPattern;
     }
     return { ...this.workingSettings };
   }

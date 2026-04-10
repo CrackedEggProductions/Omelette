@@ -5,7 +5,10 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "check": "node --check src/main.js && node --check preload.js && node --check src/app.js && node --check src/backend/service.js && node --check src/backend/state-store.js && node --check modules/frame-maker/frame-maker.js && node --check modules/comment-generator/comment-schema.js && node --check modules/onboarding/configStore.js && node --check modules/onboarding/token-manager.js && node --check modules/onboarding/oauth-client.js"
+    "build:win": "electron-packager . Omlette --platform=win32 --arch=x64 --out=dist --overwrite --asar",
+    "check": "node --check src/main.js && node --check preload.js && node --check src/app.js && node --check src/archive-ui.js && node --check src/archive-controller.js && node --check src/settings-controller.js && node --check src/shared/archive-settings.js && node --check src/backend/publish-policy.js && node --check src/backend/service.js && node --check src/backend/state-store.js && node --check modules/frame-maker/frame-contract.js && node --check modules/frame-maker/frame-render.js && node --check modules/frame-maker/frame-maker.js && node --check modules/comment-generator/comment-schema.js && node --check modules/onboarding/configStore.js && node --check modules/onboarding/token-manager.js && node --check modules/onboarding/oauth-client.js",
+    "test": "node --test --experimental-test-isolation=none --test-concurrency=1",
+    "verify": "npm run check && npm test"
   },
   "keywords": [
     "omlette",
@@ -16,6 +19,7 @@
   "author": "Cracked Egg Productions",
   "license": "MIT",
   "devDependencies": {
-    "electron": "^26.2.2"
+    "electron": "^26.2.2",
+    "electron-packager": "^17.1.2"
   }
 }
