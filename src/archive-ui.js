@@ -4,7 +4,7 @@
     module.exports = api;
   }
   if (root) {
-    root.OmletteArchiveUI = api;
+    root.OmeletteArchiveUI = api;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function createArchiveUiApi() {
   function formatBytes(totalBytes) {
@@ -115,7 +115,7 @@
       elements.archiveDisableButton.classList.toggle('is-danger', !archiveSettings.enabled);
       elements.archiveDisableButton.classList.toggle('is-soft-danger', archiveSettings.enabled);
       elements.archiveClearButton.disabled = !archiveSettings.enabled;
-      elements.archiveDirectory.textContent = `Archive folder: ${archiveInfo.directory || 'not configured.'}`;
+      elements.archiveDirectory.textContent = archiveSettings.enabled ? 'Archive enabled' : 'Archive disabled';
       elements.archiveFileCount.textContent = `${archiveInfo.fileCount || 0} file${archiveInfo.fileCount === 1 ? '' : 's'}`;
       elements.archiveSize.textContent = formatBytes(archiveInfo.totalBytes || 0);
     }

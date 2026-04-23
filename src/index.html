@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Omlette</title>
+    <title>Omelette</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div class="app-shell">
       <section class="panel top-banner">
         <div class="banner-brand">
-          <img class="banner-logo" src="./assets/cracked-egg-logo.png" alt="Cracked Egg logo" />
+          <img class="banner-logo" src="./assets/omelette.png" alt="Omelette logo" />
         </div>
         <div class="banner-column banner-column-range">
           <div class="banner-title">
@@ -33,7 +33,7 @@
           <div class="banner-tool-buttons">
             <button id="frame-maker-toolbar-button" class="button button-secondary" type="button">Frame Maker</button>
             <button id="comment-generator-toolbar-button" class="button button-secondary" type="button">Promo Builder</button>
-            <button id="reply-manager-toolbar-button" class="button button-secondary" type="button" disabled title="Reply Manager is not available yet.">Reply Manager</button>
+            <button id="reply-manager-toolbar-button" class="button button-secondary" type="button">Reply Manager</button>
           </div>
         </div>
         <div class="banner-column banner-column-pages">
@@ -41,27 +41,26 @@
           <div id="page-status-banner" class="page-status-banner"></div>
           <button id="open-settings-button" class="button button-secondary button-small top-banner-settings" type="button">Settings</button>
         </div>
+        <section id="archive-panel" class="banner-column banner-column-archive">
+          <p class="eyebrow">Archive</p>
+          <div id="archive-directory" class="muted">Archive not configured</div>
+          <div class="badge-row">
+            <span id="archive-file-count" class="badge">0 files</span>
+            <span id="archive-size" class="badge">0 B</span>
+          </div>
+          <div class="archive-controls">
+            <button id="archive-enable-button" class="button button-secondary button-small" type="button">Enable</button>
+            <button id="archive-disable-button" class="button button-secondary button-small" type="button">Disabled</button>
+            <button id="archive-settings-button" class="button button-secondary button-small" type="button">Options</button>
+            <button id="archive-clear-button" class="button button-secondary button-small" type="button">Clear</button>
+          </div>
+        </section>
         <div class="banner-theme">
           <button id="theme-toggle-button" class="button button-secondary theme-toggle" type="button" aria-label="Switch to dark mode" title="Switch to dark mode">&#9790;</button>
         </div>
       </section>
 
       <aside class="sidebar">
-        <section id="archive-panel" class="panel">
-          <h2>Archive</h2>
-          <div class="archive-controls">
-            <button id="archive-enable-button" class="button button-secondary" type="button">Enable</button>
-            <button id="archive-disable-button" class="button button-secondary" type="button">Disabled</button>
-            <button id="archive-settings-button" class="button button-secondary" type="button">Options</button>
-            <button id="archive-clear-button" class="button button-secondary" type="button">Clear</button>
-          </div>
-          <div id="archive-directory" class="muted">Archive folder: not configured.</div>
-          <div class="badge-row">
-            <span id="archive-file-count" class="badge">0 files</span>
-            <span id="archive-size" class="badge">0 B</span>
-          </div>
-        </section>
-
         <section class="panel">
           <div class="section-head">
             <h2>Categories</h2>
@@ -176,21 +175,27 @@
 
     <div id="settings-modal" class="modal hidden">
       <div class="modal-card settings-card">
-        <div class="section-head">
-          <h2>Settings</h2>
+        <div class="section-head settings-modal-head">
+          <h2 id="settings-modal-title">Settings</h2>
           <button id="close-settings-button" class="button button-secondary" type="button">Close</button>
         </div>
         <form id="settings-form" class="stack compact">
           <div class="card stack">
-            <div class="section-head inline">
+            <div class="section-head inline onboarding-title-row">
               <strong>Meta Onboarding Wizard</strong>
-              <div class="row compact-row">
-                <button id="start-onboarding-button" class="button button-secondary button-small" type="button">Connect Facebook</button>
-                <button id="retest-onboarding-button" class="button button-secondary button-small" type="button">Retest Pages</button>
-                <button id="refresh-onboarding-pages-button" class="button button-secondary button-small" type="button">Refresh Pages</button>
-              </div>
             </div>
-            <div id="onboarding-wizard-summary" class="muted">Add your Meta app details, run onboarding in the browser, then choose which Pages Omlette should manage.</div>
+            <div id="onboarding-wizard-summary" class="muted">Add your Meta app details, run onboarding in the browser, then choose which Pages Omelette should manage.</div>
+            <div class="row onboarding-primary-actions">
+              <button id="start-onboarding-button" class="button onboarding-connect-button" type="button">Connect Facebook</button>
+              <button id="retest-onboarding-button" class="button button-secondary button-small" type="button">Retest Pages</button>
+              <button id="refresh-onboarding-pages-button" class="button button-secondary button-small" type="button">Refresh Pages</button>
+            </div>
+            <details class="stack">
+              <summary class="muted">Developer override</summary>
+              <input id="settings-app-id" type="text" placeholder="Meta App ID" autocomplete="off" />
+              <input id="settings-app-secret" type="password" placeholder="Meta App Secret (local callback only)" autocomplete="off" />
+              <input id="settings-redirect-uri" type="text" placeholder="Redirect URI" />
+            </details>
             <div id="onboarding-step-list" class="stack"></div>
             <div id="onboarding-diagnostics" class="card stack">
               <strong>Connection Diagnostics</strong>
@@ -198,7 +203,7 @@
             </div>
             <div id="onboarding-page-selection" class="stack hidden">
               <strong>Select Pages</strong>
-              <div class="muted">Choose which Pages this Omlette install should manage and mark one default Page.</div>
+              <div class="muted">Choose which Pages this Omelette install should manage and mark one default Page.</div>
               <div id="onboarding-page-list" class="stack"></div>
               <div class="row">
                 <button id="save-onboarding-pages-button" class="button" type="button">Finish Onboarding</button>
@@ -272,7 +277,7 @@
                 <div id="media-path" class="muted">No file selected</div>
                 <label class="checkbox-row">
                   <input id="queue-use-frame" type="checkbox" />
-                  <span>Frame this image before queueing</span>
+                  <span>Frame this image</span>
                 </label>
                 <label>
                   Saved frame recipe
@@ -280,7 +285,7 @@
                     <option value="">No saved frame recipe</option>
                   </select>
                 </label>
-                <button id="open-frame-button" class="button button-secondary button-small button-quiet" type="button">Open Frame Maker</button>
+                <button id="open-frame-button" class="button button-secondary button-small button-quiet" type="button">Generate Frame</button>
               </div>
               <div class="comment-box">
                 <div class="section-head inline">
@@ -519,20 +524,18 @@
         </div>
         <form id="category-form" class="stack">
           <select id="category-page" required></select>
-          <input id="category-name" type="text" placeholder="Category name" required />
-          <div class="row">
-            <input id="category-color" type="color" value="#2563eb" />
-            <input id="category-cue" type="text" placeholder="Label" maxlength="12" />
+          <div class="category-name-field">
+            <input id="category-color" class="category-color-tile" type="color" value="#2563eb" aria-label="Category color" />
+            <input id="category-name" type="text" placeholder="Category name" required />
           </div>
-          <div class="recurring-box">
-            <div class="section-head inline">
-              <strong>Schedule</strong>
+          <input id="category-cue" type="hidden" value="Queue" />
+          <div class="recurring-box category-schedule-row">
+            <div class="time-picker-field">
+              <input id="slot-recurring-time" class="category-time-input" type="time" />
+              <button id="slot-recurring-time-picker" class="time-picker-button" type="button" aria-label="Open time picker">Clock</button>
             </div>
-            <div class="slot-form">
-              <input id="slot-recurring-time" type="time" />
-              <div class="muted">Choose the weekday pattern and time for this category. AuntieBee keeps the schedule rolling automatically.</div>
-            </div>
-            <div class="weekday-row">
+            <div class="weekday-grid">
+              <label class="weekday-pill"><input id="slot-recurring-daily" type="checkbox" data-weekday-all />Daily</label>
               <label class="weekday-pill"><input type="checkbox" data-weekday="0" />Mon</label>
               <label class="weekday-pill"><input type="checkbox" data-weekday="1" />Tue</label>
               <label class="weekday-pill"><input type="checkbox" data-weekday="2" />Wed</label>
@@ -541,8 +544,8 @@
               <label class="weekday-pill"><input type="checkbox" data-weekday="5" />Sat</label>
               <label class="weekday-pill"><input type="checkbox" data-weekday="6" />Sun</label>
             </div>
+            <button class="button category-save-button" type="submit">Save category</button>
           </div>
-          <button class="button" type="submit">Save category</button>
         </form>
       </div>
     </div>
@@ -550,6 +553,7 @@
     <script src="./archive-ui.js"></script>
     <script src="./archive-controller.js"></script>
     <script src="./settings-controller.js"></script>
+    <script src="./emoji-catalog.js"></script>
     <script src="./app.js"></script>
   </body>
 </html>

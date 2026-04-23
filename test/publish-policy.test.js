@@ -39,10 +39,9 @@ test('publish policy finds an existing same-day category publish', () => {
   assert.match(buildCategoryPublishConflictMessage(existing), /already published on/i);
 });
 
-test('publish policy uses simulation unless onboarding and token state allow live publishing', () => {
-  assert.equal(shouldUseLivePublish({ onboardingDisabled: true, token: 'abc' }), false);
-  assert.equal(shouldUseLivePublish({ onboardingDisabled: false, token: '' }), false);
-  assert.equal(shouldUseLivePublish({ onboardingDisabled: false, token: 'abc' }), true);
+test('publish policy requires a live Page token', () => {
+  assert.equal(shouldUseLivePublish({ token: '' }), false);
+  assert.equal(shouldUseLivePublish({ token: 'abc' }), true);
 });
 
 test('publish policy date helpers stay stable for local day comparisons', () => {

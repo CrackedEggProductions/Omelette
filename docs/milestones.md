@@ -1,4 +1,4 @@
-# Omlette Milestones
+# Omelette Milestones
 
 ## Active Milestone
 
@@ -6,13 +6,13 @@
 
 Status: complete
 
-This milestone existed to get Omlette into a safer working shape before more feature work or Meta rollout.
+This milestone existed to get Omelette into a safer working shape before more feature work or Meta rollout.
 
 Completed in this baseline:
 
 - shared Frame Maker contract/defaults
 - renderer access to Frame Maker defaults through preload
-- basic Archive mode moved into Omlette app data
+- basic Archive mode moved into Omelette app data
 - `Archive/` ignored at the repo level
 - isolated state-store config paths for tests
 - `npm test` and `npm run verify`

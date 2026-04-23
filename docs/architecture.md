@@ -1,6 +1,6 @@
 # Architecture Notes
 
-Omlette currently runs as an Electron app with a fairly direct renderer -> preload -> backend shape.
+Omelette currently runs as an Electron app with a fairly direct renderer -> preload -> backend shape.
 
 ## Runtime Layers
 
@@ -34,8 +34,8 @@ Omlette currently runs as an Electron app with a fairly direct renderer -> prelo
 
 ## Persistence And Files
 
-- renderer state, frame-maker state, and comment-generator state are stored together in Omlette's config data
-- basic Archive mode now writes to Omlette's app-data folder rather than the repo itself
+- renderer state, frame-maker state, and comment-generator state are stored together in Omelette's config data
+- basic Archive mode now writes to Omelette's app-data folder rather than the repo itself
 - advanced Archive mode can still target a user-chosen custom folder
 
 ## Verification Baseline

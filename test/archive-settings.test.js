@@ -48,8 +48,8 @@ test('archive runtime settings fall back to the runtime archive directory when n
     enabled: true,
     profile: 'advanced',
     customDirectory: ''
-  }, 'C:\\Users\\roche\\AppData\\Roaming\\Omlette\\Archive');
+  }, 'C:\\Users\\roche\\AppData\\Roaming\\Omelette\\Archive');
 
   assert.equal(runtime.mode, 'copy');
-  assert.equal(runtime.directory, 'C:\\Users\\roche\\AppData\\Roaming\\Omlette\\Archive');
+  assert.equal(runtime.directory, 'C:\\Users\\roche\\AppData\\Roaming\\Omelette\\Archive');
 });

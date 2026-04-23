@@ -11,21 +11,21 @@ function clearStateStoreModule() {
 }
 
 function loadStateStore(tempRoot) {
-  process.env.OMLETTE_CONFIG_DIR = path.join(tempRoot, 'config');
-  delete process.env.OMLETTE_STATE_FILE;
-  delete process.env.OMLETTE_BACKUP_DIR;
+  process.env.OMELETTE_CONFIG_DIR = path.join(tempRoot, 'config');
+  delete process.env.OMELETTE_STATE_FILE;
+  delete process.env.OMELETTE_BACKUP_DIR;
   clearStateStoreModule();
   return require(stateStoreModulePath);
 }
 
 async function withTempStore(fn) {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'omlette-state-store-'));
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'omelette-state-store-'));
   try {
     return await fn(tempRoot);
   } finally {
-    delete process.env.OMLETTE_CONFIG_DIR;
-    delete process.env.OMLETTE_STATE_FILE;
-    delete process.env.OMLETTE_BACKUP_DIR;
+    delete process.env.OMELETTE_CONFIG_DIR;
+    delete process.env.OMELETTE_STATE_FILE;
+    delete process.env.OMELETTE_BACKUP_DIR;
     clearStateStoreModule();
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
@@ -37,11 +37,12 @@ test('state store bootstraps default sections inside an isolated temp config dir
     const renderer = await stateStore.loadRendererState();
     const frameMaker = await stateStore.loadFrameMakerState();
     const commentGenerator = await stateStore.loadCommentState();
-    const statePath = path.join(tempRoot, 'config', 'omlette-state.json');
+    const statePath = path.join(tempRoot, 'config', 'omelette-state.json');
     const saved = JSON.parse(await fs.readFile(statePath, 'utf8'));
 
     assert.equal(renderer.settings.archive.profile, 'advanced');
     assert.equal(renderer.settings.calendarViewMode, 'month');
+    assert.deepEqual(renderer.settings.emojiUsage, {});
     assert.ok(frameMaker.patterns.length >= 10);
     assert.equal(commentGenerator.fields.length, 0);
     assert.ok(saved.renderer);
@@ -61,6 +62,7 @@ test('state store can export and import backups without touching live repo confi
         ...baseRenderer.settings,
         theme: 'dark',
         calendarViewMode: 'week',
+        emojiUsage: { '🔥': 3, '❤️': 7 },
         archive: {
           ...baseRenderer.settings.archive,
           enabled: true,
@@ -101,6 +103,7 @@ test('state store can export and import backups without touching live repo confi
 
     assert.equal(restored.settings.theme, 'dark');
     assert.equal(restored.settings.calendarViewMode, 'week');
+    assert.deepEqual(restored.settings.emojiUsage, { '🔥': 3, '❤️': 7 });
     assert.equal(restored.settings.archive.enabled, true);
     assert.equal(restored.settings.archive.transferMode, 'move');
     assert.equal(restored.settings.archive.customDirectory, 'C:\\Archive');

@@ -4,7 +4,7 @@
     module.exports = api;
   }
   if (root) {
-    root.OmletteSettingsController = api;
+    root.OmeletteSettingsController = api;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function createSettingsControllerApi() {
   function createSettingsController(dependencies) {
@@ -101,7 +101,7 @@
       if ((!Array.isArray(wizard.availablePages) || wizard.availablePages.length === 0) && Array.isArray(state.data.settings.pages) && state.data.settings.pages.length) {
         syncOnboardingWizard(state.data.settings.pages, wizard.statuses || []);
       }
-      const configured = Boolean(wizard.diagnostics?.appConfigured || state.data.settings.appId);
+      const configured = true;
       const hasPages = wizard.availablePages.length > 0;
       const verifiedPages = (wizard.statuses || []).filter((status) => status.ok).length;
       const needsReconnect = Boolean(wizard.diagnostics?.needsReconnect);
@@ -111,22 +111,28 @@
           : 'Meta onboarding not started.';
       }
       if (elements.startOnboardingButton) {
-        elements.startOnboardingButton.textContent = needsReconnect || hasPages ? 'Reconnect Meta' : 'Connect Facebook';
+        elements.startOnboardingButton.textContent = hasPages || (needsReconnect && wizard.diagnostics?.hasUserToken)
+          ? 'Reconnect Meta'
+          : 'Connect to Facebook';
+      }
+      if (elements.retestOnboardingButton) {
+        elements.retestOnboardingButton.style.display = hasPages ? '' : 'none';
+      }
+      if (elements.refreshOnboardingPagesButton) {
+        elements.refreshOnboardingPagesButton.style.display = hasPages ? '' : 'none';
       }
       if (elements.onboardingWizardSummary) {
-        if (!configured) {
-          elements.onboardingWizardSummary.textContent = 'Meta onboarding is not ready on this install yet. When internal app credentials are available, Omlette will open Meta in your browser and keep the tokens under the hood.';
-        } else if (needsReconnect) {
-          elements.onboardingWizardSummary.textContent = 'Meta needs to be reconnected before Omlette can trust the stored tokens. Reconnect in the browser, then retest.';
+        if (needsReconnect) {
+          elements.onboardingWizardSummary.textContent = 'Meta needs to be reconnected before Omelette can trust the stored tokens. Reconnect in the browser, then retest.';
         } else {
-          elements.onboardingWizardSummary.textContent = 'Run browser onboarding, choose your Pages, and finish the connection. Omlette keeps the app credentials and tokens under the hood.';
+          elements.onboardingWizardSummary.textContent = 'Connect Facebook in the browser, choose your Pages, and finish the connection. Omelette keeps app credentials and tokens under the hood.';
         }
       }
       if (elements.onboardingStepList) {
         const steps = [
           {
             title: '1. Open Meta Login',
-            body: configured ? 'Omlette is ready to open the Meta browser flow.' : 'This install does not currently have the internal Meta app credentials it needs.',
+            body: configured ? 'Omelette is ready to open the Meta browser flow.' : 'This install does not currently have the internal Meta app credentials it needs.',
             complete: configured,
             active: !configured
           },
@@ -135,14 +141,14 @@
             body: needsReconnect
               ? 'Reconnect Meta in the browser to refresh invalid or expired access.'
               : hasPages
-                ? 'Meta login completed and Omlette fetched your available Pages.'
+                ? 'Meta login completed and Omelette fetched your available Pages.'
                 : 'Run Meta onboarding to launch Facebook Login in the browser.',
             complete: hasPages && !needsReconnect,
             active: configured && (!hasPages || needsReconnect)
           },
           {
             title: '3. Choose Pages',
-            body: hasPages ? `${wizard.selectedPageIds.length} Page(s) currently selected for this Omlette install.` : 'Page selection becomes available after the browser flow returns.',
+            body: hasPages ? `${wizard.selectedPageIds.length} Page(s) currently selected for this Omelette install.` : 'Page selection becomes available after the browser flow returns.',
             complete: hasPages && wizard.selectedPageIds.length > 0,
             active: hasPages && wizard.selectedPageIds.length === 0
           },
@@ -226,7 +232,7 @@
 
     async function refreshPageStatuses() {
       try {
-        const { results, pages, mode } = await windowObject.schedulerApi.testAllConnections();
+        const { results, pages } = await windowObject.schedulerApi.testAllConnections();
         state.pageStatuses = new Map(results.map((result) => [result.pageId, result]));
         syncOnboardingWizard(pages, results);
         if (Array.isArray(pages)) {
@@ -234,9 +240,6 @@
           if (!state.data.settings.defaultPageId && pages.length > 0) {
             state.data.settings.defaultPageId = pages[0].id;
           }
-        }
-        if (mode === 'local-only') {
-          setBannerStatusMessage('Local-only mode: live Page validation is currently disabled.');
         }
       } catch {
         state.pageStatuses = new Map();
@@ -280,14 +283,6 @@
       setBannerStatusMessage('Testing Pages...');
       const statusSnapshot = await windowObject.schedulerApi.testAllConnections().catch(() => ({ mode: '' }));
       await refreshPageStatuses();
-      if (statusSnapshot.mode === 'local-only') {
-        const total = state.data.settings.pages.length;
-        elements.connectionStatus.textContent = total
-          ? `${total} configured Page${total === 1 ? '' : 's'} loaded in local-only mode.`
-          : 'Local-only mode is active. No Pages are configured yet.';
-        setBannerStatusMessage('Local-only mode: live Page validation is currently disabled.');
-        return;
-      }
       const summary = [...state.pageStatuses.values()].filter((item) => item.ok).length;
       elements.connectionStatus.textContent = `${summary}/${state.data.settings.pages.length} Pages connected.`;
       setBannerStatusMessage(`${summary}/${state.data.settings.pages.length} Pages connected. Hover a page dot for details.`);
@@ -299,6 +294,7 @@
         const result = await windowObject.schedulerApi.onboarding.startWizard({});
         if (result?.ok) {
           syncOnboardingWizard(result.pages || [], result.statuses || []);
+          state.onboardingRequired = false;
           ensureOnboardingWizardState().diagnostics = result.diagnostics || ensureOnboardingWizardState().diagnostics;
           elements.onboardingStatus.textContent = `Browser onboarding captured ${result.pages?.length || 0} Page(s). Review the list below and finish onboarding.`;
           renderOnboardingWizard();
@@ -345,6 +341,7 @@
           return;
         }
         syncOnboardingWizard(result.pages || [], result.statuses || []);
+        state.onboardingRequired = false;
         renderOnboardingWizard();
         elements.onboardingStatus.textContent = `Onboarding finished with ${result.pages?.length || 0} selected Page(s).`;
         await refreshPageStatuses();

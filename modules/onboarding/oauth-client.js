@@ -5,13 +5,30 @@ const path = require('path');
 const { URL, URLSearchParams } = require('url');
 const { spawn } = require('child_process');
 
+let electronShell = null;
+try {
+  ({ shell: electronShell } = require('electron'));
+} catch {}
+
 const FB_API_VERSION = 'v16.0';
 const LOGIN_ENDPOINT = `https://www.facebook.com/${FB_API_VERSION}/dialog/oauth`;
 const TOKEN_ENDPOINT = `https://graph.facebook.com/${FB_API_VERSION}/oauth/access_token`;
 const PAGE_LIST_ENDPOINT = `https://graph.facebook.com/${FB_API_VERSION}/me/accounts`;
 
-const DEFAULT_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'];
-const DEFAULT_REDIRECT_URI = 'http://localhost:45120/omlette-auth-callback';
+const DEFAULT_SCOPES = [
+  'pages_show_list',
+  'pages_read_engagement',
+  'pages_manage_posts',
+  'pages_manage_engagement',
+  'business_management'
+];
+const DEFAULT_REDIRECT_URI = 'https://omelette-auth.rochelle-0c9.workers.dev/omelette/auth/callback';
+const DEFAULT_LOCAL_HANDOFF_URI = 'http://localhost:45120/omelette-auth-complete';
+
+function graphUrl(version, pathValue) {
+  const safeVersion = version || FB_API_VERSION;
+  return new URL(`https://graph.facebook.com/${safeVersion}/${pathValue.replace(/^\/+/, '')}`);
+}
 
 function buildAuthUrl({ appId, redirectUri, scopes = DEFAULT_SCOPES, state }) {
   const target = new URL(LOGIN_ENDPOINT);
@@ -26,13 +43,18 @@ function buildAuthUrl({ appId, redirectUri, scopes = DEFAULT_SCOPES, state }) {
 }
 
 function openBrowser(url) {
-  const startCommand = process.platform === 'win32' ? 'start' : process.platform === 'darwin' ? 'open' : 'xdg-open';
-  const opener = spawn(startCommand, [url], { stdio: 'ignore', shell: true, detached: true });
+  if (electronShell && typeof electronShell.openExternal === 'function') {
+    electronShell.openExternal(url).catch(() => {});
+    return;
+  }
+  const startCommand = process.platform === 'win32' ? 'cmd.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+  const opener = spawn(startCommand, args, { stdio: 'ignore', shell: false, detached: true, windowsHide: true });
   opener.unref();
 }
 
 function generateState() {
-  return `omlette-${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+  return `omelette-${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
 }
 
 function normalizeRedirectUri(uri) {
@@ -45,7 +67,16 @@ function normalizeRedirectUri(uri) {
   };
 }
 
-function listenForRedirect({ redirectUri = DEFAULT_REDIRECT_URI } = {}) {
+function isLocalRedirectUri(uri) {
+  try {
+    const parsed = new URL(uri);
+    return ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function listenForRedirect({ redirectUri = DEFAULT_LOCAL_HANDOFF_URI } = {}) {
   const parsed = normalizeRedirectUri(redirectUri);
   const path = parsed.path;
   let resolved = false;
@@ -57,18 +88,18 @@ function listenForRedirect({ redirectUri = DEFAULT_REDIRECT_URI } = {}) {
       const inbound = new URL(req.url, `http://localhost:${parsed.port}`);
       if (inbound.pathname !== path) {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
-        res.end('Waiting for the Omlette redirect...');
+        res.end('Waiting for the Omelette redirect...');
         return;
       }
       if (resolved) {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
-        res.end('Omlette already captured a response.');
+        res.end('Omelette already captured a response.');
         return;
       }
       resolved = true;
       const payload = Object.fromEntries(inbound.searchParams.entries());
       res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end('<h1>Omlette</h1><p>We captured your response. You can close this window.</p>');
+      res.end('<h1>Omelette</h1><p>We captured your response. You can close this window.</p>');
       resolve(payload);
       server.close();
     });
@@ -89,6 +120,29 @@ function listenForRedirect({ redirectUri = DEFAULT_REDIRECT_URI } = {}) {
       }),
     _reject: rejectHandler
   };
+}
+
+function deriveHandoffUrl(redirectUri) {
+  const parsed = new URL(redirectUri);
+  return `${parsed.origin}/omelette/auth/handoff`;
+}
+
+function deriveHostedConfigUrl(redirectUri = DEFAULT_REDIRECT_URI) {
+  const parsed = new URL(redirectUri);
+  return `${parsed.origin}/omelette/auth/config`;
+}
+
+async function fetchHostedConfig({ redirectUri = DEFAULT_REDIRECT_URI } = {}) {
+  return fetchJson(deriveHostedConfigUrl(redirectUri));
+}
+
+async function redeemHostedHandoff({ redirectUri, handoff, state }) {
+  const target = deriveHandoffUrl(redirectUri);
+  const params = new URLSearchParams({
+    handoff,
+    state
+  });
+  return sendFormRequest(target, params);
 }
 
 function fetchJson(url) {
@@ -127,7 +181,7 @@ function fetchJson(url) {
   });
 }
 
-function sendFormRequest(url, formParams) {
+function sendFormRequest(url, formParams, method = 'POST') {
   const parsed = new URL(url);
   const payload = formParams.toString();
   return new Promise((resolve, reject) => {
@@ -135,7 +189,7 @@ function sendFormRequest(url, formParams) {
       {
         hostname: parsed.hostname,
         path: `${parsed.pathname}${parsed.search}`,
-        method: 'POST',
+        method,
         port: parsed.port || 443,
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -182,7 +236,7 @@ function mimeTypeForPath(filePath) {
 
 function sendMultipartRequest(url, fields = {}, files = []) {
   const parsed = new URL(url);
-  const boundary = `----OmletteBoundary${Date.now().toString(16)}`;
+  const boundary = `----OmeletteBoundary${Date.now().toString(16)}`;
   const chunks = [];
 
   Object.entries(fields).forEach(([name, value]) => {
@@ -245,8 +299,54 @@ function sendMultipartRequest(url, fields = {}, files = []) {
   });
 }
 
-async function publishFeed({ pageId, accessToken, message }) {
-  const target = new URL(`https://graph.facebook.com/${FB_API_VERSION}/${pageId}/feed`);
+function sendBinaryRequest(url, { accessToken, filePath } = {}) {
+  const parsed = new URL(url);
+  return new Promise((resolve, reject) => {
+    fs.promises.readFile(filePath).then((fileBuffer) => {
+      const request = https.request(
+        {
+          hostname: parsed.hostname,
+          path: `${parsed.pathname}${parsed.search}`,
+          method: 'POST',
+          port: parsed.port || 443,
+          headers: {
+            Authorization: `OAuth ${accessToken}`,
+            'Content-Type': 'application/octet-stream',
+            offset: '0',
+            file_size: String(fileBuffer.length),
+            'Content-Length': fileBuffer.length
+          }
+        },
+        response => {
+          let data = '';
+          response.on('data', chunk => {
+            data += chunk.toString();
+          });
+          response.on('end', () => {
+            let payload = {};
+            try {
+              payload = data ? JSON.parse(data) : {};
+            } catch (error) {
+              return reject(error);
+            }
+            if (response.statusCode >= 400 || payload.error) {
+              const error = new Error(payload.error?.message || `Facebook API ${response.statusCode}`);
+              error.payload = payload;
+              return reject(error);
+            }
+            resolve(payload);
+          });
+        }
+      );
+      request.on('error', reject);
+      request.write(fileBuffer);
+      request.end();
+    }).catch(reject);
+  });
+}
+
+async function publishFeed({ pageId, accessToken, message, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/feed`);
   const params = new URLSearchParams({
     access_token: accessToken,
     message
@@ -254,8 +354,19 @@ async function publishFeed({ pageId, accessToken, message }) {
   return sendFormRequest(target.toString(), params);
 }
 
-async function publishPhoto({ pageId, accessToken, caption, filePath }) {
-  const target = new URL(`https://graph.facebook.com/${FB_API_VERSION}/${pageId}/photos`);
+async function scheduleFeed({ pageId, accessToken, message, scheduledPublishTime, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/feed`);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    message,
+    published: 'false',
+    scheduled_publish_time: String(scheduledPublishTime)
+  });
+  return sendFormRequest(target.toString(), params);
+}
+
+async function publishPhoto({ pageId, accessToken, caption, filePath, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/photos`);
   const fileBuffer = await fs.promises.readFile(filePath);
   return sendMultipartRequest(
     target.toString(),
@@ -275,6 +386,126 @@ async function publishPhoto({ pageId, accessToken, caption, filePath }) {
   );
 }
 
+async function schedulePhoto({ pageId, accessToken, caption, filePath, scheduledPublishTime, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/photos`);
+  const fileBuffer = await fs.promises.readFile(filePath);
+  return sendMultipartRequest(
+    target.toString(),
+    {
+      access_token: accessToken,
+      caption: caption || '',
+      published: 'false',
+      scheduled_publish_time: String(scheduledPublishTime)
+    },
+    [
+      {
+        name: 'source',
+        filename: path.basename(filePath || 'upload.png'),
+        contentType: mimeTypeForPath(filePath),
+        data: fileBuffer
+      }
+    ]
+  );
+}
+
+async function uploadPhotoAttachment({ pageId, accessToken, filePath, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/photos`);
+  const fileBuffer = await fs.promises.readFile(filePath);
+  return sendMultipartRequest(
+    target.toString(),
+    {
+      access_token: accessToken,
+      published: 'false'
+    },
+    [
+      {
+        name: 'source',
+        filename: path.basename(filePath || 'upload.png'),
+        contentType: mimeTypeForPath(filePath),
+        data: fileBuffer
+      }
+    ]
+  );
+}
+
+async function scheduleMultiPhotoFeed({ pageId, accessToken, message, photoIds = [], scheduledPublishTime, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/feed`);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    message,
+    published: 'false',
+    scheduled_publish_time: String(scheduledPublishTime)
+  });
+  photoIds.forEach((photoId, index) => {
+    params.append(`attached_media[${index}]`, JSON.stringify({ media_fbid: photoId }));
+  });
+  return sendFormRequest(target.toString(), params);
+}
+
+async function startReelUpload({ pageId, accessToken, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/video_reels`);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    upload_phase: 'start'
+  });
+  const payload = await sendFormRequest(target.toString(), params);
+  const videoId = String(payload.video_id || payload.id || '').trim();
+  const uploadUrl = String(payload.upload_url || '').trim();
+  if (!videoId || !uploadUrl) {
+    throw new Error('Facebook Reel upload did not return a video ID and upload URL.');
+  }
+  return { videoId, uploadUrl };
+}
+
+async function uploadReelVideo({ uploadUrl, accessToken, filePath }) {
+  return sendBinaryRequest(uploadUrl, { accessToken, filePath });
+}
+
+async function finishReelUpload({ pageId, accessToken, videoId, description, videoState = 'PUBLISHED', scheduledPublishTime, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/video_reels`);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    upload_phase: 'finish',
+    video_id: videoId,
+    video_state: videoState,
+    description: description || ''
+  });
+  if (scheduledPublishTime) {
+    params.set('scheduled_publish_time', String(scheduledPublishTime));
+  }
+  const payload = await sendFormRequest(target.toString(), params);
+  return {
+    ...payload,
+    id: String(payload.id || payload.video_id || videoId || '').trim(),
+    post_id: String(payload.post_id || '').trim()
+  };
+}
+
+async function publishRegularVideo({ pageId, accessToken, description, filePath, scheduledPublishTime, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/videos`);
+  const fileBuffer = await fs.promises.readFile(filePath);
+  const fields = {
+    access_token: accessToken,
+    description: description || ''
+  };
+  if (scheduledPublishTime) {
+    fields.published = 'false';
+    fields.scheduled_publish_time = String(scheduledPublishTime);
+  }
+  return sendMultipartRequest(
+    target.toString(),
+    fields,
+    [
+      {
+        name: 'source',
+        filename: path.basename(filePath || 'upload.mp4'),
+        contentType: mimeTypeForPath(filePath),
+        data: fileBuffer
+      }
+    ]
+  );
+}
+
 async function createComment({ objectId, accessToken, message }) {
   const target = new URL(`https://graph.facebook.com/${FB_API_VERSION}/${objectId}/comments`);
   const params = new URLSearchParams({
@@ -282,6 +513,74 @@ async function createComment({ objectId, accessToken, message }) {
     message
   });
   return sendFormRequest(target.toString(), params);
+}
+
+async function setCommentHidden({ commentId, accessToken, isHidden = true, graphVersion }) {
+  const target = graphUrl(graphVersion, commentId);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    is_hidden: isHidden ? 'true' : 'false'
+  });
+  return sendFormRequest(target.toString(), params);
+}
+
+async function deleteComment({ commentId, accessToken, graphVersion }) {
+  const target = graphUrl(graphVersion, commentId);
+  const params = new URLSearchParams({
+    access_token: accessToken
+  });
+  return sendFormRequest(target.toString(), params, 'DELETE');
+}
+
+async function createReaction({ objectId, accessToken, type = 'LIKE', graphVersion }) {
+  const target = graphUrl(graphVersion, `${objectId}/reactions`);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    type
+  });
+  return sendFormRequest(target.toString(), params);
+}
+
+async function blockPageUser({ pageId, userId, accessToken, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/blocked`);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    user: userId
+  });
+  try {
+    return await sendFormRequest(target.toString(), params);
+  } catch (error) {
+    const fallbackParams = new URLSearchParams({
+      access_token: accessToken,
+      uid: userId
+    });
+    return sendFormRequest(target.toString(), fallbackParams);
+  }
+}
+
+async function lookupObject({ objectId, accessToken, fields, graphVersion, extraParams = {} }) {
+  const target = graphUrl(graphVersion, objectId);
+  target.searchParams.set('access_token', accessToken);
+  if (fields) {
+    target.searchParams.set('fields', fields);
+  }
+  Object.entries(extraParams || {}).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      target.searchParams.set(key, String(value));
+    }
+  });
+  return fetchJson(target.toString());
+}
+
+async function fetchPagePosts({ pageId, accessToken, fields, limit = 25, since, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/posts`);
+  target.searchParams.set('access_token', accessToken);
+  target.searchParams.set('fields', fields || 'id,message,created_time');
+  target.searchParams.set('limit', String(limit));
+  if (since) {
+    target.searchParams.set('since', String(since));
+  }
+  return fetchJson(target.toString());
 }
 
 async function exchangeCodeForUserToken({ clientId, clientSecret, redirectUri, code }) {
@@ -316,9 +615,13 @@ async function fetchPageList({ userAccessToken, limit = 25 }) {
 
 module.exports = {
   DEFAULT_REDIRECT_URI,
+  DEFAULT_LOCAL_HANDOFF_URI,
   DEFAULT_SCOPES,
   buildAuthUrl,
+  isLocalRedirectUri,
   startRedirectListener: listenForRedirect,
+  fetchHostedConfig,
+  redeemHostedHandoff,
   exchangeCodeForUserToken,
   exchangeForLongLivedUserToken,
   fetchPageList,
@@ -326,6 +629,20 @@ module.exports = {
   generateState,
   fetchJson,
   publishFeed,
+  scheduleFeed,
   publishPhoto,
-  createComment
+  schedulePhoto,
+  uploadPhotoAttachment,
+  scheduleMultiPhotoFeed,
+  startReelUpload,
+  uploadReelVideo,
+  finishReelUpload,
+  publishRegularVideo,
+  lookupObject,
+  fetchPagePosts,
+  createComment,
+  setCommentHidden,
+  deleteComment,
+  createReaction,
+  blockPageUser
 };

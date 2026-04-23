@@ -1,14 +1,14 @@
-# Omlette Plan
+# Omelette Plan
 
 ## Purpose
 
-This plan reflects the current sequencing for Omlette.
+This plan reflects the current sequencing for Omelette.
 The app is no longer in early scaffolding for Frame Maker or Comment Generator.
 It is now in a tuning and hardening phase, with Meta token onboarding intentionally deferred until the end.
 
 ## Current Product Direction
 
-Omlette remains the Cracked Egg Productions follow-up to AuntieBee.
+Omelette remains the Cracked Egg Productions follow-up to AuntieBee.
 It keeps the scheduler/calendar core, adds Frame Maker and Comment Generator controls around that core, and will only tackle the full Meta onboarding/token flow after the local app experience is stable.
 
 ## Current Phase
@@ -33,7 +33,7 @@ The current hardening baseline now includes:
 - shared archive/publish/frame-render workflow helpers
 
 This baseline is not the end state.
-It is the minimum footing Omlette needed before more workflow work.
+It is the minimum footing Omelette needed before more workflow work.
 
 ## What Exists Now
 
@@ -131,12 +131,12 @@ The following older assumptions should be treated as outdated:
 
 ## Working Rule
 
-For the current phase, treat Omlette as a local-first tuning job.
+For the current phase, treat Omelette as a local-first tuning job.
 Prefer improving the existing app behaviour over adding more unfinished surface area.
 Only after that should the project move into final Meta onboarding/token work.
 
 ## Reference Docs
 
-When Omlette is ready to return to Meta onboarding work, start with:
+When Omelette is ready to return to Meta onboarding work, start with:
 
 - `docs/meta-onboarding-wizard-spec.md`

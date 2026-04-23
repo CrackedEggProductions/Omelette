@@ -4,7 +4,7 @@
     module.exports = api;
   }
   if (root) {
-    root.OmletteArchiveSettings = api;
+    root.OmeletteArchiveSettings = api;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function createArchiveSettingsApi() {
   function createDefaultArchiveSettings() {

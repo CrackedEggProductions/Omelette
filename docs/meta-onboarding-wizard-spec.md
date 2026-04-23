@@ -2,15 +2,15 @@
 
 ## Purpose
 
-Define the Omlette onboarding wizard that gives a non-technical user a SocialBee-style connection flow for Facebook Pages without asking the user to manually generate or paste tokens.
+Define the Omelette onboarding wizard that gives a non-technical user a SocialBee-style connection flow for Facebook Pages without asking the user to manually generate or paste tokens.
 
 The wizard should let a user:
 
 1. connect Meta/Facebook through Meta's own login and consent flow
-2. approve the permissions Omlette needs
+2. approve the permissions Omelette needs
 3. select one or more Pages they manage
-4. store the resulting Page tokens locally for Omlette
-5. verify that Omlette can publish before the user reaches the scheduler
+4. store the resulting Page tokens locally for Omelette
+5. verify that Omelette can publish before the user reaches the scheduler
 
 This document covers product behavior, technical design, security boundaries, and phased implementation.
 
@@ -18,19 +18,19 @@ This document covers product behavior, technical design, security boundaries, an
 
 The user experience should feel like:
 
-1. open Omlette for the first time
+1. open Omelette for the first time
 2. click `Connect Facebook`
 3. finish Meta login in the browser
-4. return to Omlette
+4. return to Omelette
 5. pick Pages
 6. see `Connected`
 
 The user should never have to:
 
 - create tokens manually
-- paste access tokens into Omlette
+- paste access tokens into Omelette
 - understand Graph API terminology
-- enter Facebook credentials directly into Omlette
+- enter Facebook credentials directly into Omelette
 
 ## Non-Goals
 
@@ -39,11 +39,11 @@ This wizard is not meant to:
 - bypass Meta App Review, Advanced Access, or Business Verification
 - collect or store the user's Facebook password
 - make token expiry or revocation disappear
-- support arbitrary third-party business assets before Omlette's own app review posture is ready
+- support arbitrary third-party business assets before Omelette's own app review posture is ready
 
 ## Platform Reality
 
-Omlette can automate the user-facing token flow, but it still depends on Meta's platform rules.
+Omelette can automate the user-facing token flow, but it still depends on Meta's platform rules.
 
 Current Meta constraints that should be assumed:
 
@@ -51,36 +51,36 @@ Current Meta constraints that should be assumed:
 - Page discovery/selection requires Page-read/list permissions such as `pages_show_list` and `pages_read_engagement`
 - production use may require `App Review`, `Advanced Access`, and `Business Verification`
 
-Private user installs do not remove those requirements if all users connect through the same Omlette Meta app.
+Private user installs do not remove those requirements if all users connect through the same Omelette Meta app.
 
 ## Recommended User Experience
 
 ### First-launch flow
 
 1. Welcome screen
-   - Explain that Omlette connects through Meta's secure login page.
-   - Explain that Omlette never asks for the user's Facebook password directly.
+   - Explain that Omelette connects through Meta's secure login page.
+   - Explain that Omelette never asks for the user's Facebook password directly.
 
 2. Connection prep
    - Show a short checklist:
      - you must be an admin or have the required role on the Page
      - have Facebook open in your browser if desired
-     - Omlette will open a browser window to Meta
+     - Omelette will open a browser window to Meta
 
 3. Connect Meta
    - Button: `Connect Facebook`
-   - Omlette launches the system browser to the Meta OAuth URL.
+   - Omelette launches the system browser to the Meta OAuth URL.
 
 4. Browser authorization
    - User logs in with Meta directly.
    - User grants the requested permissions.
 
-5. Return to Omlette
-   - Omlette receives the callback locally and exchanges the returned code for tokens.
-   - Omlette fetches the Pages available to the user.
+5. Return to Omelette
+   - Omelette receives the callback locally and exchanges the returned code for tokens.
+   - Omelette fetches the Pages available to the user.
 
 6. Page selection
-   - Show all Pages Omlette can access.
+   - Show all Pages Omelette can access.
    - Let the user select one or more Pages.
    - Let the user mark a default publishing Page.
 
@@ -120,7 +120,7 @@ The wizard must also support a reconnect path from settings:
 - User access token: token returned after Facebook Login / OAuth approval
 - Long-lived user token: extended-lifetime token obtained by exchange
 - Page access token: token used to publish to a specific Page
-- Default Page: Page Omlette uses when the user has not selected another destination
+- Default Page: Page Omelette uses when the user has not selected another destination
 
 ## Recommended Technical Architecture
 
@@ -130,7 +130,7 @@ Recommended architecture:
 
 1. Electron renderer starts onboarding through preload/backend
 2. backend creates OAuth URL with state + PKCE or state-only flow, depending on Meta support in the chosen path
-3. Omlette opens the system browser
+3. Omelette opens the system browser
 4. Meta redirects to a local callback receiver on the machine
 5. backend validates state and exchanges code for tokens
 6. backend fetches Pages and stores local connection records
@@ -146,13 +146,13 @@ Rationale:
 
 - works well for desktop software
 - avoids forcing a hosted backend on day one
-- matches Omlette's current local-first architecture
+- matches Omelette's current local-first architecture
 
 Fallback strategy if loopback proves fragile:
 
-- small Omlette companion backend that handles callback exchange and returns a short-lived handoff result to the desktop app
+- small Omelette companion backend that handles callback exchange and returns a short-lived handoff result to the desktop app
 
-### Omlette layer ownership
+### Omelette layer ownership
 
 - Renderer: wizard UI, page selection UI, status messages
 - Preload: exposed safe onboarding bridge
@@ -202,11 +202,11 @@ Recommended persisted shape:
 Notes:
 
 - `appSecret` should not live in renderer state.
-- If Omlette remains fully local, any stored secret/token material should be moved out of plain renderer-facing config and into a more protected storage path or OS secret store where practical.
+- If Omelette remains fully local, any stored secret/token material should be moved out of plain renderer-facing config and into a more protected storage path or OS secret store where practical.
 
 ## Security Requirements
 
-- Do not ask the user to type Facebook credentials into Omlette.
+- Do not ask the user to type Facebook credentials into Omelette.
 - Do not embed a fake login form.
 - Validate OAuth `state` on callback.
 - Encrypt or otherwise protect stored tokens at rest if feasible.
@@ -216,7 +216,7 @@ Notes:
 
 ## Permission Strategy
 
-Initial required scope set should be limited to what Omlette actually uses:
+Initial required scope set should be limited to what Omelette actually uses:
 
 - `pages_manage_posts`
 - `pages_read_engagement`
@@ -224,7 +224,7 @@ Initial required scope set should be limited to what Omlette actually uses:
 
 Avoid requesting broader permissions during the first shipping version.
 
-The wizard should also store the granted scopes and compare them during health checks so Omlette can say:
+The wizard should also store the granted scopes and compare them during health checks so Omelette can say:
 
 - `Connected`
 - `Reconnect required`
@@ -232,7 +232,7 @@ The wizard should also store the granted scopes and compare them during health c
 
 ## Token Lifecycle Requirements
 
-Omlette must treat tokens as renewable credentials, not permanent credentials.
+Omelette must treat tokens as renewable credentials, not permanent credentials.
 
 Required behaviors:
 
@@ -273,7 +273,7 @@ Settings should include a compact diagnostics panel:
 
 ## Shipping Constraints
 
-Before broad rollout, Omlette needs:
+Before broad rollout, Omelette needs:
 
 - one stable Meta app configuration
 - reviewed permissions for production use
@@ -285,9 +285,9 @@ Before broad rollout, Omlette needs:
 The onboarding wizard is acceptable when:
 
 1. A new user can connect Meta without manual token copying.
-2. Omlette stores a working Page token for each selected Page.
-3. Omlette can identify the default Page and publish eligibility.
-4. Omlette can detect and message revoked/invalid tokens.
+2. Omelette stores a working Page token for each selected Page.
+3. Omelette can identify the default Page and publish eligibility.
+4. Omelette can detect and message revoked/invalid tokens.
 5. A reconnect flow works without destructive reset.
 6. Token values are not exposed in normal UI or logs.
 
@@ -356,13 +356,13 @@ Tasks:
 
 Exit criteria:
 
-- Omlette receives a valid token after Meta login
+- Omelette receives a valid token after Meta login
 
 ### Phase 4: Page discovery and selection
 
 Goals:
 
-- let users choose which Pages Omlette will manage
+- let users choose which Pages Omelette will manage
 
 Tasks:
 
@@ -390,7 +390,7 @@ Tasks:
 
 Exit criteria:
 
-- user can see whether Omlette is ready to publish
+- user can see whether Omelette is ready to publish
 
 ### Phase 6: Security hardening
 
@@ -420,7 +420,7 @@ Tasks:
 - document exact permissions requested and why
 - capture review/demo narrative
 - document required privacy-policy/support URLs
-- verify Omlette behavior matches what the review submission claims
+- verify Omelette behavior matches what the review submission claims
 
 Exit criteria:
 
@@ -450,7 +450,7 @@ Overall:
 
 ## Open Questions
 
-- Should Omlette stay fully local for OAuth callback exchange, or use a small companion backend?
+- Should Omelette stay fully local for OAuth callback exchange, or use a small companion backend?
 - Where should secrets/tokens live on Windows in the production build?
 - Should backup/export exclude Meta credentials entirely by default?
 - Should the first release support multiple connected Pages immediately, or ship with one default Page and optional add-page flow afterward?
@@ -459,4 +459,4 @@ Overall:
 
 Build the wizard.
 
-It is the right product move, it matches the user experience target, and Omlette already has enough onboarding scaffolding to justify finishing it properly instead of leaving users with manual token setup.
+It is the right product move, it matches the user experience target, and Omelette already has enough onboarding scaffolding to justify finishing it properly instead of leaving users with manual token setup.

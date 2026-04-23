@@ -54,13 +54,13 @@ function normalizeSelectedPatternNames(patternNames = [], fallbackPatternName = 
   return [normalizePatternName(fallbackPatternName)];
 }
 
-function resolveExecutionPatterns(settings = {}, seedInput = 'omlette-frame-patterns') {
+function resolveExecutionPatterns(settings = {}, seedInput = 'omelette-frame-patterns') {
   const selectedPatternNames = normalizeSelectedPatternNames(settings.selectedPatternNames || [settings.pattern_mode], settings.pattern_mode);
   const random = createSeededRandom(`${seedInput}:${selectedPatternNames.join(',')}`);
   return [selectedPatternNames[Math.floor(random() * selectedPatternNames.length)] || selectedPatternNames[0]];
 }
 
-function resolveRecipeColors(settings = {}, seedInput = 'omlette-frame-recipe') {
+function resolveRecipeColors(settings = {}, seedInput = 'omelette-frame-recipe') {
   const defaults = defaultWorkingSettings();
   const borderColors = sanitizeRecipeColors(settings.borderColors, defaults.borderColors);
   const backgroundColors = sanitizeRecipeColors(settings.backgroundColors, defaults.backgroundColors);
@@ -110,7 +110,7 @@ function escapeXml(value) {
 
 function createSeededRandom(seedInput) {
   let seed = 0;
-  const source = String(seedInput || 'omlette-frame');
+  const source = String(seedInput || 'omelette-frame');
   for (let index = 0; index < source.length; index += 1) {
     seed = (seed * 31 + source.charCodeAt(index)) >>> 0;
   }

@@ -8,13 +8,7 @@ class OnboardingManager {
     this.cache = null;
     this.defaults = {
       redirectUri: oauth.DEFAULT_REDIRECT_URI,
-      scopes: oauth.DEFAULT_SCOPES,
-      localTestPage: {
-        id: 'aunties-test-page-1',
-        name: "Auntie's Test Page",
-        access_token: 'local-test-token-1',
-        source: 'local-test'
-      }
+      scopes: oauth.DEFAULT_SCOPES
     };
   }
 
@@ -34,8 +28,8 @@ class OnboardingManager {
   }
 
   async configureApp({ appId, appSecret, redirectUri, scopes, systemUserToken } = {}) {
-    if (!appId || !appSecret) {
-      throw new Error('App ID and App Secret are required to configure Omlette.');
+    if (!appId) {
+      throw new Error('App ID is required to configure Omelette.');
     }
     return this.persistConfig({
       appId,
@@ -43,6 +37,25 @@ class OnboardingManager {
       systemUserToken: String(systemUserToken || '').trim(),
       redirectUri: redirectUri || this.defaults.redirectUri,
       scopes: scopes || this.defaults.scopes
+    });
+  }
+
+  async ensureHostedAppConfig() {
+    const current = await this.getConfig();
+    const hasHostedConfig = current.appId &&
+      current.redirectUri &&
+      !oauth.isLocalRedirectUri(current.redirectUri);
+    if (hasHostedConfig) {
+      return current;
+    }
+    const hosted = await oauth.fetchHostedConfig({ redirectUri: current.redirectUri || this.defaults.redirectUri });
+    if (!hosted?.appId || !hosted?.redirectUri) {
+      throw new Error('Omelette auth service did not return app configuration.');
+    }
+    return this.persistConfig({
+      appId: hosted.appId,
+      redirectUri: hosted.redirectUri,
+      scopes: Array.isArray(hosted.scopes) && hosted.scopes.length ? hosted.scopes : this.defaults.scopes
     });
   }
 
@@ -151,35 +164,34 @@ class OnboardingManager {
     });
   }
 
-  async ensureLocalTestPage() {
-    const existing = await this.getStoredPages();
-    if (existing.length > 0) {
-      return existing;
-    }
-    await this.persistPages([this.defaults.localTestPage], this.defaults.localTestPage.id);
-    return [this.normalizeStoredPage(this.defaults.localTestPage)];
-  }
-
   async startWizard({ appId, appSecret, redirectUri, scopes } = {}) {
     if (appId && appSecret) {
       await this.configureApp({ appId, appSecret, redirectUri, scopes });
+    } else if (appId) {
+      await this.configureApp({ appId, appSecret: '', redirectUri, scopes });
     }
+    await this.ensureHostedAppConfig();
 
     const config = await this.getConfig();
-    if (!config.appId || !config.appSecret) {
+    const redirectTarget = config.redirectUri || this.defaults.redirectUri;
+    const usesHostedCallback = !oauth.isLocalRedirectUri(redirectTarget);
+    if (!config.appId || (!usesHostedCallback && !config.appSecret)) {
       return {
         ok: false,
-        message: 'Missing App ID or App Secret. Call configureApp or run startWizard with valid credentials.'
+        message: usesHostedCallback
+          ? 'Missing App ID. Call configureApp or run startWizard with a valid App ID.'
+          : 'Missing App ID or App Secret. Call configureApp or run startWizard with valid credentials.'
       };
     }
 
-    const redirectTarget = config.redirectUri || this.defaults.redirectUri;
     const oauthState = oauth.generateState();
     await this.persistConfig({
       pendingOAuthState: oauthState,
       pendingOAuthStartedAt: new Date().toISOString()
     });
-    const listener = oauth.startRedirectListener({ redirectUri: redirectTarget });
+    const listener = oauth.startRedirectListener({
+      redirectUri: usesHostedCallback ? oauth.DEFAULT_LOCAL_HANDOFF_URI : redirectTarget
+    });
     const authUrl = oauth.buildAuthUrl({
       appId: config.appId,
       redirectUri: redirectTarget,
@@ -210,6 +222,24 @@ class OnboardingManager {
       return {
         ok: false,
         message: 'OAuth state validation failed. Please run Meta onboarding again.'
+      };
+    }
+
+    if (usesHostedCallback) {
+      if (!callback.handoff) {
+        return { ok: false, message: 'Hosted callback did not return a handoff code.' };
+      }
+      const handoff = await oauth.redeemHostedHandoff({
+        redirectUri: redirectTarget,
+        handoff: callback.handoff,
+        state: oauthState
+      });
+      await this.persistHostedOnboardingResult(handoff, oauthState);
+      const pages = await this.getStoredPages();
+      return {
+        ok: true,
+        pages,
+        diagnostics: this.buildDiagnostics(await this.getConfig())
       };
     }
 
@@ -262,6 +292,29 @@ class OnboardingManager {
     };
   }
 
+  async persistHostedOnboardingResult(handoff = {}, oauthState = '') {
+    const userToken = String(handoff.userAccessToken || '').trim();
+    const longLivedUserToken = String(handoff.longLivedUserAccessToken || userToken || '').trim();
+    const pages = Array.isArray(handoff.pages) ? handoff.pages : [];
+    if (!longLivedUserToken || !pages.length) {
+      throw new Error('Hosted callback did not return a user token and Pages.');
+    }
+    const expiresAt = handoff.userTokenExpiresAt || (handoff.expiresIn ? Date.now() + Number(handoff.expiresIn) * 1000 : null);
+    await this.persistConfig({
+      pendingOAuthState: '',
+      pendingOAuthStartedAt: '',
+      userAccessToken: userToken || longLivedUserToken,
+      longLivedUserAccessToken: longLivedUserToken,
+      userTokenIsLongLived: Boolean(handoff.userTokenIsLongLived || longLivedUserToken),
+      userTokenExpiresAt: expiresAt,
+      grantedScopes: Array.isArray(handoff.grantedScopes) ? handoff.grantedScopes : this.getScopes(await this.getConfig()),
+      lastOnboardedAt: new Date().toISOString(),
+      lastOAuthStateValidatedAt: oauthState ? new Date().toISOString() : '',
+      lastOnboardingError: ''
+    });
+    await this.persistPages(pages, handoff.defaultPageId || pages[0]?.id || '');
+  }
+
   async fetchPageList() {
     const config = await this.getConfig();
     const userToken = this.getStoredUserToken(config);
@@ -310,13 +363,6 @@ class OnboardingManager {
 
   async testConnection() {
     const config = await this.getConfig();
-    if (config.pageToken && String(config.pageToken).startsWith('local-test-token-')) {
-      return {
-        ok: true,
-        mode: 'local-only',
-        message: `${this.defaults.localTestPage.name} is available for local-only scheduler testing.`
-      };
-    }
     if (!config.pageToken || !config.pageId) {
       return {
         ok: false,

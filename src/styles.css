@@ -48,10 +48,11 @@ html[data-theme="dark"] {
 
 body {
   margin: 0;
-  min-height: 100vh;
+  height: 100vh;
   font-family: "Segoe UI", Tahoma, sans-serif;
   color: var(--text);
   background: var(--page-bg);
+  overflow: hidden;
 }
 
 button,
@@ -64,13 +65,14 @@ textarea {
 .app-shell {
   display: grid;
   grid-template-columns: 390px minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas:
     "banner banner"
     "sidebar workspace";
   gap: 18px;
-  min-height: 100vh;
+  height: 100vh;
   padding: 18px;
+  overflow: hidden;
 }
 
 .sidebar,
@@ -78,6 +80,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .sidebar {
@@ -91,16 +95,18 @@ textarea {
 .metrics-screen {
   grid-column: 1 / -1;
   grid-row: 2;
+  overflow: auto;
 }
 
 .top-banner {
   grid-area: banner;
   display: grid;
-  grid-template-columns: 96px 360px 240px 260px 56px;
+  grid-template-columns: 120px 330px 220px 240px 250px 56px;
   align-items: center;
   justify-content: center;
-  gap: 18px;
-  padding: 18px 20px;
+  gap: 26px;
+  padding: 12px 18px;
+  flex-shrink: 0;
 }
 
 .top-banner-settings {
@@ -111,13 +117,26 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 96px;
+  width: 120px;
+  align-self: stretch;
 }
 
 .banner-column,
 .banner-theme {
-  border-left: 1px solid var(--line);
-  padding-left: 18px;
+  padding-left: 24px;
+  position: relative;
+  align-self: stretch;
+}
+
+.banner-column::before,
+.banner-theme::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: var(--line);
 }
 
 .banner-column {
@@ -133,6 +152,7 @@ textarea {
 .banner-column-range {
   width: 360px;
   justify-self: center;
+  padding-right: 18px;
 }
 
 .banner-column-tools {
@@ -141,7 +161,12 @@ textarea {
 }
 
 .banner-column-pages {
-  width: 260px;
+  width: 240px;
+  justify-self: center;
+}
+
+.banner-column-archive {
+  width: 250px;
   justify-self: center;
 }
 
@@ -160,8 +185,9 @@ textarea {
 }
 
 .banner-logo {
-  width: 96px;
-  height: 96px;
+  width: 120px;
+  height: 100%;
+  max-height: 112px;
   object-fit: contain;
 }
 
@@ -180,6 +206,20 @@ textarea {
   min-height: 0;
   height: 100%;
   align-items: stretch;
+}
+
+.sidebar > .panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+#category-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .panel {
@@ -397,7 +437,8 @@ body[data-theme="dark"] .button-secondary.is-soft-danger {
 }
 
 .banner-column-tools > .eyebrow,
-.banner-column-pages > .eyebrow {
+.banner-column-pages > .eyebrow,
+.banner-column-archive > .eyebrow {
   width: 100%;
   text-align: center;
 }
@@ -411,8 +452,8 @@ body[data-theme="dark"] .button-secondary.is-soft-danger {
 .archive-controls {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: 6px;
+  width: 100%;
 }
 
 .page-status-banner {
@@ -525,18 +566,21 @@ body[data-theme="dark"] .week-hour {
 
 body.theme-dark .calendar-day.is-today,
 body[data-theme="dark"] .calendar-day.is-today {
-  background: color-mix(in srgb, var(--accent) 18%, var(--surface) 82%);
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--line-strong) 60%);
+  background: color-mix(in srgb, #00a3ff 28%, var(--surface) 72%);
+  border-color: #8fd8ff;
+  box-shadow: inset 0 0 0 1px rgba(196, 235, 255, 0.38);
 }
 
 body.theme-dark .week-head.is-today,
 body[data-theme="dark"] .week-head.is-today {
-  background: color-mix(in srgb, var(--accent) 24%, var(--surface-muted) 76%);
+  background: color-mix(in srgb, #00a3ff 30%, var(--surface-muted) 70%);
 }
 
 body.theme-dark .week-cell.is-today,
 body[data-theme="dark"] .week-cell.is-today {
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface) 86%);
+  background: color-mix(in srgb, #00a3ff 22%, var(--surface) 78%);
+  border-color: #8fd8ff;
+  box-shadow: inset 0 0 0 1px rgba(196, 235, 255, 0.28);
 }
 
 .queue-panel,
@@ -547,12 +591,13 @@ body[data-theme="dark"] .week-cell.is-today {
 .schedule-panel {
   display: flex;
   flex-direction: column;
-  min-height: 760px;
+  min-height: 0;
+  height: 100%;
 }
 
 .schedule-panel .view-panel {
   flex: 1;
-  min-height: 680px;
+  min-height: 0;
   overflow: auto;
 }
 
@@ -705,9 +750,40 @@ body[data-theme="dark"] .week-cell.is-today {
 }
 
 .category-name-row {
-  font-size: 1rem;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 0.95rem;
   line-height: 1.35;
-  word-break: break-word;
+}
+
+.category-color-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex: 0 0 10px;
+  border: 1px solid color-mix(in srgb, var(--line-strong) 55%, transparent 45%);
+}
+
+.category-name-text {
+  flex: 0 1 auto;
+  max-width: 55%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-page-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 600;
 }
 
 .card-actions {
@@ -730,9 +806,16 @@ body[data-theme="dark"] .week-cell.is-today {
 }
 
 .category-secondary-actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  flex-wrap: wrap;
+}
+
+.category-secondary-actions .button {
+  width: 100%;
+  min-height: 28px;
+  padding: 5px 8px;
+  font-size: 0.78rem;
 }
 
 .category-queue-summary {
@@ -775,25 +858,86 @@ body[data-theme="dark"] .week-cell.is-today {
   background: var(--surface-soft);
 }
 
-.weekday-row {
-  display: flex;
-  flex-wrap: wrap;
+.category-name-field {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+.category-color-tile {
+  width: 46px;
+  min-width: 46px;
+  min-height: 44px;
+  padding: 3px;
+}
+
+.category-schedule-row {
+  display: grid;
+  grid-template-columns: 152px minmax(220px, 1fr) minmax(140px, 180px);
+  gap: 12px;
+  align-items: center;
+}
+
+.time-picker-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  margin-top: 10px;
+}
+
+.category-time-input {
+  min-height: 42px;
+  text-align: center;
+  font-weight: 700;
+}
+
+.time-picker-button {
+  min-height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--chip);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.weekday-row,
+.weekday-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(64px, 1fr));
+  gap: 8px;
 }
 
 .weekday-pill {
   display: inline-flex;
+  justify-content: center;
   align-items: center;
   gap: 6px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 8px;
   padding: 6px 10px;
   background: var(--surface);
 }
 
 .weekday-pill input {
   width: auto;
+}
+
+.category-save-button {
+  width: 100%;
+  min-height: 44px;
+}
+
+body.theme-dark input[type="time"],
+html.theme-dark input[type="time"],
+body[data-theme="dark"] input[type="time"],
+html[data-theme="dark"] input[type="time"] {
+  color-scheme: dark;
+}
+
+.category-time-input::-webkit-calendar-picker-indicator {
+  display: none;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .checkbox-row {
@@ -1084,15 +1228,42 @@ body[data-theme="dark"] .week-cell.is-today {
 }
 
 .slot-pill {
+  display: grid;
+  grid-template-rows: repeat(4, minmax(0, auto));
+  gap: 2px;
   width: 100%;
   border: 1px solid var(--line-strong);
   border-left: 6px solid #2563eb;
   border-radius: 10px;
   padding: 8px;
+  height: 86px;
+  overflow: hidden;
   background: var(--surface-soft);
   margin-bottom: 8px;
   text-align: left;
   cursor: pointer;
+}
+
+.slot-pill-time,
+.slot-pill-category,
+.slot-pill-status,
+.slot-pill-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.slot-pill-time {
+  line-height: 1.1;
+}
+
+.slot-pill-category,
+.slot-pill-status,
+.slot-pill-text {
+  line-height: 1.15;
+  font-size: 0.84rem;
 }
 
 .slot-pill.awaiting-content {
@@ -1140,6 +1311,30 @@ body[data-theme="dark"] .week-cell.is-today {
 
 .settings-card {
   width: min(560px, 100%);
+}
+
+body.onboarding-required #settings-modal .settings-modal-head {
+  display: none;
+}
+
+.onboarding-primary-actions {
+  align-items: center;
+  gap: 10px;
+}
+
+.onboarding-connect-button {
+  min-height: 44px;
+  min-width: 190px;
+  font-weight: 700;
+}
+
+body.onboarding-required .onboarding-connect-button {
+  width: 100%;
+}
+
+body.onboarding-required #retest-onboarding-button,
+body.onboarding-required #refresh-onboarding-pages-button {
+  display: none;
 }
 
 .archive-settings-card {
@@ -1493,6 +1688,15 @@ body[data-theme="dark"] .week-cell.is-today {
       "banner"
       "sidebar"
       "workspace";
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+
+  body {
+    height: auto;
+    min-height: 100vh;
+    overflow: auto;
   }
 
   .slot-form {
@@ -1500,34 +1704,39 @@ body[data-theme="dark"] .week-cell.is-today {
   }
 
   .top-banner {
-    grid-template-columns: 72px 320px 220px 220px 56px;
-    gap: 14px;
+    grid-template-columns: 90px 300px 200px 210px 210px 56px;
+    gap: 20px;
   }
 
   .banner-column,
   .banner-theme {
-    padding-left: 14px;
+    padding-left: 20px;
   }
 
   .banner-logo {
-    width: 72px;
-    height: 72px;
+    width: 90px;
+    height: 90px;
   }
 
   .banner-brand {
-    width: 72px;
+    width: 90px;
   }
 
   .banner-column-range {
-    width: 320px;
+    width: 300px;
+    padding-right: 14px;
   }
 
   .banner-column-tools {
-    width: 220px;
+    width: 200px;
   }
 
   .banner-column-pages {
-    width: 220px;
+    width: 210px;
+  }
+
+  .banner-column-archive {
+    width: 210px;
   }
 
   .metrics-hero {
@@ -1548,10 +1757,14 @@ body[data-theme="dark"] .week-cell.is-today {
 
   .banner-column,
   .banner-theme {
-    border-left: 0;
     border-top: 1px solid var(--line);
     padding-left: 0;
     padding-top: 14px;
+  }
+
+  .banner-column::before,
+  .banner-theme::before {
+    display: none;
   }
 
   .banner-brand {

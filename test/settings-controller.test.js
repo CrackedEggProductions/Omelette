@@ -174,8 +174,7 @@ test('settings controller refreshPageStatuses stores page results and defaults',
       schedulerApi: {
         testAllConnections: async () => ({
           results: [{ pageId: 'page-1', ok: true, message: 'ok' }],
-          pages: [{ id: 'page-1', name: 'Main Page' }],
-          mode: 'local-only'
+          pages: [{ id: 'page-1', name: 'Main Page' }]
         })
       }
     }
@@ -185,7 +184,6 @@ test('settings controller refreshPageStatuses stores page results and defaults',
 
   assert.equal(state.pageStatuses.get('page-1').ok, true);
   assert.equal(state.data.settings.defaultPageId, 'page-1');
-  assert.equal(elements.bannerStatusMessage.textContent, 'Local-only mode: live Page validation is currently disabled.');
   assert.equal(counts.renderPageStatusBanner, 1);
   assert.equal(counts.render, 1);
 });
@@ -228,7 +226,7 @@ test('settings controller submitSettings refreshes onboarding state and page sta
   assert.equal(state.data.settings.defaultPageId, 'page-1');
 });
 
-test('settings controller testConnection reports local-only page counts', async () => {
+test('settings controller testConnection reports live page counts', async () => {
   const { controller, counts, elements, state } = createSettingsHarness({
     persist: async () => {
       counts.persist += 1;
@@ -237,8 +235,7 @@ test('settings controller testConnection reports local-only page counts', async 
       schedulerApi: {
         testAllConnections: async () => ({
           results: [{ pageId: 'page-1', ok: true, message: 'ok' }],
-          pages: [{ id: 'page-1', name: 'Main Page' }],
-          mode: 'local-only'
+          pages: [{ id: 'page-1', name: 'Main Page' }]
         })
       }
     }
@@ -248,22 +245,22 @@ test('settings controller testConnection reports local-only page counts', async 
   await controller.testConnection();
 
   assert.equal(counts.persist, 1);
-  assert.equal(elements.connectionStatus.textContent, '1 configured Page loaded in local-only mode.');
-  assert.equal(elements.bannerStatusMessage.textContent, 'Local-only mode: live Page validation is currently disabled.');
+  assert.equal(elements.connectionStatus.textContent, '1/1 Pages connected.');
+  assert.equal(elements.bannerStatusMessage.textContent, '1/1 Pages connected. Hover a page dot for details.');
 });
 
-test('settings controller startOnboarding validates credentials and handles success', async () => {
-  const missingCreds = createSettingsHarness({
+test('settings controller startOnboarding handles worker config errors and success', async () => {
+  const missingConfig = createSettingsHarness({
     windowObject: {
       schedulerApi: {
         onboarding: {
-          startWizard: async () => ({ ok: false, message: 'Missing App ID or App Secret. Call configureApp or run startWizard with valid credentials.' })
+          startWizard: async () => ({ ok: false, message: 'Omelette auth service did not return app configuration.' })
         }
       }
     }
   });
-  await missingCreds.controller.startOnboarding();
-  assert.equal(missingCreds.elements.onboardingStatus.textContent, 'Missing App ID or App Secret. Call configureApp or run startWizard with valid credentials.');
+  await missingConfig.controller.startOnboarding();
+  assert.equal(missingConfig.elements.onboardingStatus.textContent, 'Omelette auth service did not return app configuration.');
 
   const success = createSettingsHarness({
     windowObject: {

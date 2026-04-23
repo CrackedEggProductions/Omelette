@@ -47,11 +47,11 @@ function findCategoryPublishForDay(queueItems = [], { pageId, categoryId, exclud
 
 function buildCategoryPublishConflictMessage(existingPublish) {
   const publishedDate = formatLocalDateKeyForDisplay(localDateKeyForTimestamp(existingPublish?.publishedAt));
-  return `Category already published on ${publishedDate}. Omlette will not publish more than once per day for that category.`;
+  return `Category already published on ${publishedDate}. Omelette will not publish more than once per day for that category.`;
 }
 
-function shouldUseLivePublish({ onboardingDisabled, token } = {}) {
-  return !onboardingDisabled && Boolean(token);
+function shouldUseLivePublish({ token } = {}) {
+  return Boolean(token);
 }
 
 module.exports = {

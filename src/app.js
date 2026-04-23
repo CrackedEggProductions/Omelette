@@ -48,6 +48,7 @@ const state = {
     statuses: [],
     diagnostics: null
   },
+  onboardingRequired: false,
   metrics: {
     selectedPageId: "",
     rangeDays: 28,
@@ -64,7 +65,10 @@ const SCHEDULE_HORIZON_DAYS = 365;
 const SCHEDULE_JITTER_MINUTES = 5;
 const SCHEDULE_JITTER_MS = SCHEDULE_JITTER_MINUTES * 60_000;
 const PAGE_STATUS_REFRESH_INTERVAL_MS = 60_000;
-const THEME_STORAGE_KEY = "omlette-theme";
+const EMOJI_RECENT_DISPLAY_LIMIT = 5;
+const EMOJI_RECENT_STORAGE_LIMIT = 10;
+const EMOJI_FREQUENT_DISPLAY_LIMIT = 10;
+const THEME_STORAGE_KEY = "omelette-theme";
 const FALLBACK_FRAME_PATTERN_FAMILIES = [
   { key: "shapes", label: "Shapes" },
   { key: "lines", label: "Stripes and lines" },
@@ -101,7 +105,7 @@ const FALLBACK_FRAME_WORKING_SETTINGS = {
   iconScalePercent: 34,
   iconOpacityPercent: 100
 };
-const FRAME_RUNTIME_DEFAULTS = window.omletteRuntime?.frameMakerDefaults || {};
+const FRAME_RUNTIME_DEFAULTS = window.omeletteRuntime?.frameMakerDefaults || {};
 const FRAME_PATTERN_FAMILIES = Array.isArray(FRAME_RUNTIME_DEFAULTS.families) && FRAME_RUNTIME_DEFAULTS.families.length
   ? FRAME_RUNTIME_DEFAULTS.families.map((family) => ({ ...family }))
   : FALLBACK_FRAME_PATTERN_FAMILIES;
@@ -116,7 +120,7 @@ const DEFAULT_FRAME_WORKING_SETTINGS = {
   ...FALLBACK_FRAME_WORKING_SETTINGS,
   ...(FRAME_RUNTIME_DEFAULTS.workingSettings || {})
 };
-const archiveSettingsApi = window.OmletteArchiveSettings || {};
+const archiveSettingsApi = window.OmeletteArchiveSettings || {};
 const normalizeArchiveSettings = typeof archiveSettingsApi.normalizeArchiveSettings === "function"
   ? archiveSettingsApi.normalizeArchiveSettings
   : (archive) => ({
@@ -130,6 +134,18 @@ const normalizeArchiveSettings = typeof archiveSettingsApi.normalizeArchiveSetti
     });
 let persistFrameSettingsTimer = null;
 let pageStatusRefreshTimer = null;
+let scheduleAutoRefreshTimer = null;
+let pendingScheduleAutoRefresh = false;
+
+function appendUniqueIds(target = [], ids = []) {
+  return [...new Set([...(Array.isArray(target) ? target : []), ...ids.filter(Boolean)])];
+}
+
+function markRendererDeletions({ queueItemIds = [], scheduleSlotIds = [], categoryIds = [] } = {}) {
+  state.data.__deleteQueueItemIds = appendUniqueIds(state.data.__deleteQueueItemIds, queueItemIds);
+  state.data.__deleteScheduleSlotIds = appendUniqueIds(state.data.__deleteScheduleSlotIds, scheduleSlotIds);
+  state.data.__deleteCategoryIds = appendUniqueIds(state.data.__deleteCategoryIds, categoryIds);
+}
 
 function readStoredTheme() {
   try {
@@ -277,276 +293,52 @@ function assignSlotPublishTime(slot) {
   slot.publishAt = computePublishAtIso(slot.scheduledAt);
 }
 
-const EMOJI_CATEGORIES = [
-  {
-    id: "recent",
-    label: "Recent",
-    emojis: []
-  },
-  {
-    id: "all",
-    label: "All",
-    emojis: []
-  },
-  {
-    id: "faces",
-    label: "Faces",
-    emojis: [
-      makeEmoji("😀", "Grinning", ["happy", "smile"]),
-      makeEmoji("😃", "Smile", ["happy", "joy"]),
-      makeEmoji("😄", "Grin", ["teeth", "happy"]),
-      makeEmoji("😁", "Beaming", ["happy", "smile"]),
-      makeEmoji("😆", "Laugh", ["funny", "haha"]),
-      makeEmoji("😅", "Sweat Smile", ["relief", "awkward"]),
-      makeEmoji("😂", "Tears of Joy", ["lol", "funny"]),
-      makeEmoji("🤣", "Rolling Laugh", ["rofl", "funny"]),
-      makeEmoji("🙂", "Slight Smile", ["friendly"]),
-      makeEmoji("🙃", "Upside Down", ["sarcasm"]),
-      makeEmoji("😉", "Wink", ["flirty", "playful"]),
-      makeEmoji("😊", "Blush", ["warm", "happy"]),
-      makeEmoji("😇", "Angel", ["innocent"]),
-      makeEmoji("🥰", "Hearts", ["love", "adore"]),
-      makeEmoji("😍", "Heart Eyes", ["love", "wow"]),
-      makeEmoji("🤩", "Star Eyes", ["excited", "amazed"]),
-      makeEmoji("😘", "Kiss", ["love"]),
-      makeEmoji("😎", "Cool", ["sunglasses"]),
-      makeEmoji("🤓", "Nerd", ["smart"]),
-      makeEmoji("🧐", "Monocle", ["skeptical"]),
-      makeEmoji("🤔", "Thinking", ["hmm"]),
-      makeEmoji("🤨", "Raised Brow", ["skeptical"]),
-      makeEmoji("🙄", "Eye Roll", ["annoyed"]),
-      makeEmoji("😏", "Smirk", ["mischief"]),
-      makeEmoji("😴", "Sleep", ["tired"]),
-      makeEmoji("😭", "Sob", ["cry"]),
-      makeEmoji("😤", "Huff", ["frustrated"]),
-      makeEmoji("😡", "Angry", ["mad"]),
-      makeEmoji("🤯", "Mind Blown", ["shock"]),
-      makeEmoji("🥳", "Party", ["celebrate"]),
-      makeEmoji("😱", "Scream", ["surprised"]),
-      makeEmoji("😬", "Grimace", ["awkward"]),
-      makeEmoji("🫠", "Melting", ["overwhelmed"]),
-      makeEmoji("🤪", "Zany", ["wild"]),
-      makeEmoji("🤗", "Hug", ["support"]),
-      makeEmoji("😮", "Open Mouth", ["wow"]),
-      makeEmoji("😌", "Relieved", ["calm"]),
-      makeEmoji("😐", "Neutral", ["meh"]),
-      makeEmoji("😶", "Speechless", ["silent"]),
-      makeEmoji("🥹", "Teary", ["touched"])
-    ]
-  },
-  {
-    id: "hands",
-    label: "Hands",
-    emojis: [
-      makeEmoji("👍", "Thumbs Up", ["yes", "approve"]),
-      makeEmoji("👎", "Thumbs Down", ["no", "dislike"]),
-      makeEmoji("👏", "Clap", ["applause"]),
-      makeEmoji("🙌", "Hands Up", ["celebrate"]),
-      makeEmoji("🙏", "Pray", ["thanks", "please"]),
-      makeEmoji("🤝", "Handshake", ["deal"]),
-      makeEmoji("👊", "Fist Bump", ["solidarity"]),
-      makeEmoji("✊", "Raised Fist", ["power"]),
-      makeEmoji("🤞", "Crossed Fingers", ["luck"]),
-      makeEmoji("👌", "Okay", ["perfect"]),
-      makeEmoji("✌️", "Peace", ["victory"]),
-      makeEmoji("🤟", "Love You", ["asl"]),
-      makeEmoji("🫶", "Heart Hands", ["love"]),
-      makeEmoji("💪", "Muscle", ["strong"]),
-      makeEmoji("👉", "Point Right", ["look"]),
-      makeEmoji("👈", "Point Left", ["look"]),
-      makeEmoji("☝️", "Point Up", ["idea"]),
-      makeEmoji("👇", "Point Down", ["below"]),
-      makeEmoji("✍️", "Writing", ["note"]),
-      makeEmoji("💅", "Nail Polish", ["sass"]),
-      makeEmoji("🤌", "Pinched Fingers", ["chef"]),
-      makeEmoji("🫱", "Rightwards Hand", ["offer"]),
-      makeEmoji("🫲", "Leftwards Hand", ["receive"]),
-      makeEmoji("🖐️", "Hand", ["hello"]),
-      makeEmoji("👋", "Wave", ["hi", "bye"])
-    ]
-  },
-  {
-    id: "hearts",
-    label: "Hearts",
-    emojis: [
-      makeEmoji("❤️", "Red Heart", ["love"]),
-      makeEmoji("🩷", "Pink Heart", ["cute"]),
-      makeEmoji("🧡", "Orange Heart", ["warm"]),
-      makeEmoji("💛", "Yellow Heart", ["friendship"]),
-      makeEmoji("💚", "Green Heart", ["growth"]),
-      makeEmoji("💙", "Blue Heart", ["calm"]),
-      makeEmoji("🩵", "Light Blue Heart", ["soft"]),
-      makeEmoji("💜", "Purple Heart", ["auntie"]),
-      makeEmoji("🤎", "Brown Heart", ["earth"]),
-      makeEmoji("🖤", "Black Heart", ["dark"]),
-      makeEmoji("🤍", "White Heart", ["pure"]),
-      makeEmoji("💔", "Broken Heart", ["sad"]),
-      makeEmoji("❣️", "Heart Exclamation", ["emphasis"]),
-      makeEmoji("💕", "Two Hearts", ["affection"]),
-      makeEmoji("💞", "Revolving Hearts", ["romance"]),
-      makeEmoji("💓", "Beating Heart", ["pulse"]),
-      makeEmoji("💗", "Growing Heart", ["adorable"]),
-      makeEmoji("💖", "Sparkle Heart", ["sweet"]),
-      makeEmoji("💘", "Heart Arrow", ["crush"]),
-      makeEmoji("💝", "Gift Heart", ["present"])
-    ]
-  },
-  {
-    id: "symbols",
-    label: "Symbols",
-    emojis: [
-      makeEmoji("✨", "Sparkles", ["shine"]),
-      makeEmoji("🌟", "Glowing Star", ["special"]),
-      makeEmoji("⭐", "Star", ["favorite"]),
-      makeEmoji("💫", "Dizzy", ["sparkle"]),
-      makeEmoji("🔥", "Fire", ["hot"]),
-      makeEmoji("💥", "Collision", ["boom"]),
-      makeEmoji("⚡", "Lightning", ["energy"]),
-      makeEmoji("🎉", "Party Popper", ["celebrate"]),
-      makeEmoji("🎊", "Confetti", ["celebrate"]),
-      makeEmoji("💯", "Hundred", ["perfect"]),
-      makeEmoji("🚀", "Rocket", ["launch"]),
-      makeEmoji("🌈", "Rainbow", ["pride"]),
-      makeEmoji("☀️", "Sun", ["bright"]),
-      makeEmoji("🌙", "Moon", ["night"]),
-      makeEmoji("☁️", "Cloud", ["sky"]),
-      makeEmoji("👑", "Crown", ["queen"]),
-      makeEmoji("🎯", "Target", ["goal"]),
-      makeEmoji("🔔", "Bell", ["notify"]),
-      makeEmoji("💡", "Light Bulb", ["idea"]),
-      makeEmoji("🔮", "Crystal Ball", ["magic"]),
-      makeEmoji("🪄", "Magic Wand", ["spell"]),
-      makeEmoji("✅", "Check", ["done"]),
-      makeEmoji("❌", "Cross", ["no"]),
-      makeEmoji("❗", "Exclamation", ["alert"]),
-      makeEmoji("❓", "Question", ["ask"])
-    ]
-  },
-  {
-    id: "media",
-    label: "Media",
-    emojis: [
-      makeEmoji("📣", "Megaphone", ["announce"]),
-      makeEmoji("📢", "Loudspeaker", ["broadcast"]),
-      makeEmoji("📸", "Camera Flash", ["photo"]),
-      makeEmoji("📷", "Camera", ["picture"]),
-      makeEmoji("🎥", "Movie Camera", ["video"]),
-      makeEmoji("🎬", "Clapper", ["film"]),
-      makeEmoji("🎞️", "Film Frames", ["movie"]),
-      makeEmoji("🎤", "Microphone", ["audio"]),
-      makeEmoji("🎧", "Headphones", ["listen"]),
-      makeEmoji("🎵", "Music Note", ["song"]),
-      makeEmoji("🎶", "Notes", ["music"]),
-      makeEmoji("📝", "Memo", ["write"]),
-      makeEmoji("📌", "Pin", ["attach"]),
-      makeEmoji("📍", "Round Pin", ["location"]),
-      makeEmoji("🗓️", "Calendar", ["schedule"]),
-      makeEmoji("⏰", "Alarm Clock", ["time"]),
-      makeEmoji("💻", "Laptop", ["computer"]),
-      makeEmoji("📱", "Phone", ["mobile"]),
-      makeEmoji("🖼️", "Framed Picture", ["image"]),
-      makeEmoji("📰", "Newspaper", ["news"]),
-      makeEmoji("📦", "Package", ["delivery"]),
-      makeEmoji("🔗", "Link", ["url"]),
-      makeEmoji("📊", "Bar Chart", ["analytics"]),
-      makeEmoji("📈", "Chart Up", ["growth"]),
-      makeEmoji("📉", "Chart Down", ["decline"])
-    ]
-  },
-  {
-    id: "people",
-    label: "People",
-    emojis: [
-      makeEmoji("👀", "Eyes", ["look"]),
-      makeEmoji("🧠", "Brain", ["think"]),
-      makeEmoji("👑", "Crown", ["royalty"]),
-      makeEmoji("🫂", "People Hugging", ["support"]),
-      makeEmoji("🕺", "Man Dancing", ["dance"]),
-      makeEmoji("💃", "Woman Dancing", ["dance"]),
-      makeEmoji("🧑‍🎤", "Singer", ["music"]),
-      makeEmoji("🧑‍💻", "Coder", ["computer"]),
-      makeEmoji("🧑‍🎨", "Artist", ["creative"]),
-      makeEmoji("🧑‍🍳", "Chef", ["cook"]),
-      makeEmoji("🧑‍🚀", "Astronaut", ["space"]),
-      makeEmoji("🦸", "Superhero", ["hero"]),
-      makeEmoji("🦹", "Supervillain", ["villain"]),
-      makeEmoji("🤴", "Prince", ["royal"]),
-      makeEmoji("👸", "Princess", ["royal"]),
-      makeEmoji("🧞", "Genie", ["magic"]),
-      makeEmoji("🧙", "Mage", ["wizard"]),
-      makeEmoji("🧝", "Elf", ["fantasy"]),
-      makeEmoji("🧛", "Vampire", ["spooky"]),
-      makeEmoji("🧚", "Fairy", ["sparkle"])
-    ]
-  },
-  {
-    id: "nature",
-    label: "Nature",
-    emojis: [
-      makeEmoji("🌿", "Herb", ["green"]),
-      makeEmoji("🍀", "Clover", ["luck"]),
-      makeEmoji("🌻", "Sunflower", ["bright"]),
-      makeEmoji("🌷", "Tulip", ["flower"]),
-      makeEmoji("🌹", "Rose", ["flower"]),
-      makeEmoji("🌼", "Blossom", ["flower"]),
-      makeEmoji("🌸", "Cherry Blossom", ["flower"]),
-      makeEmoji("🌺", "Hibiscus", ["flower"]),
-      makeEmoji("🌴", "Palm Tree", ["tropical"]),
-      makeEmoji("🌊", "Water Wave", ["ocean"]),
-      makeEmoji("🌎", "Americas", ["earth"]),
-      makeEmoji("🌍", "Europe Africa", ["earth"]),
-      makeEmoji("🦋", "Butterfly", ["pretty"]),
-      makeEmoji("🐝", "Bee", ["auntiebee"]),
-      makeEmoji("🐣", "Hatching Chick", ["cute"]),
-      makeEmoji("🐔", "Chicken", ["farm"]),
-      makeEmoji("🐈", "Cat", ["pet"]),
-      makeEmoji("🐕", "Dog", ["pet"]),
-      makeEmoji("🦄", "Unicorn", ["magic"]),
-      makeEmoji("🪺", "Nest", ["home"])
-    ]
-  },
-  {
-    id: "food",
-    label: "Food",
-    emojis: [
-      makeEmoji("☕", "Coffee", ["drink"]),
-      makeEmoji("🍿", "Popcorn", ["movie"]),
-      makeEmoji("🥚", "Egg", ["cracked egg"]),
-      makeEmoji("🍯", "Honey", ["sweet"]),
-      makeEmoji("🍓", "Strawberry", ["fruit"]),
-      makeEmoji("🍋", "Lemon", ["fruit"]),
-      makeEmoji("🍒", "Cherries", ["fruit"]),
-      makeEmoji("🍑", "Peach", ["fruit"]),
-      makeEmoji("🍕", "Pizza", ["food"]),
-      makeEmoji("🍔", "Burger", ["food"]),
-      makeEmoji("🌮", "Taco", ["food"]),
-      makeEmoji("🍜", "Ramen", ["food"]),
-      makeEmoji("🍪", "Cookie", ["treat"]),
-      makeEmoji("🧁", "Cupcake", ["dessert"]),
-      makeEmoji("🍰", "Cake", ["dessert"]),
-      makeEmoji("🍷", "Wine", ["drink"]),
-      makeEmoji("🥂", "Clink Glasses", ["celebrate"]),
-      makeEmoji("🍹", "Cocktail", ["drink"]),
-      makeEmoji("🥤", "Cup", ["drink"]),
-      makeEmoji("🍫", "Chocolate", ["sweet"])
-    ]
-  },
-  {
-    id: "flags",
-    label: "Flags",
-    emojis: [
-      makeEmoji("🏳️‍🌈", "Pride Flag", ["lgbt", "rainbow"]),
-      makeEmoji("🏳️‍⚧️", "Trans Flag", ["transgender"]),
-      makeEmoji("🇺🇸", "USA", ["america"]),
-      makeEmoji("🇳🇿", "New Zealand", ["nz"]),
-      makeEmoji("🇬🇧", "United Kingdom", ["uk"]),
-      makeEmoji("🇨🇦", "Canada", ["ca"]),
-      makeEmoji("🇦🇺", "Australia", ["au"]),
-      makeEmoji("🇪🇺", "European Union", ["eu"]),
-      makeEmoji("🏴‍☠️", "Pirate Flag", ["pirate"]),
-      makeEmoji("🚩", "Red Flag", ["warning"])
-    ]
+function makeEmoji(emoji, name, keywords = []) {
+  return { emoji, name, keywords };
+}
+
+function normalizeEmojiKeywords(name, keywords = []) {
+  const derived = String(name || "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const provided = Array.isArray(keywords)
+    ? keywords
+      .map((value) => String(value || "").toLowerCase())
+      .flatMap((value) => value.split(/[^a-z0-9]+/))
+      .filter(Boolean)
+    : [];
+  return [...new Set([...derived, ...provided])];
+}
+
+function normalizeEmojiEntry(entry = {}) {
+  const emoji = typeof entry?.emoji === "string" ? entry.emoji.trim() : "";
+  if (!emoji) {
+    return null;
   }
+  const name = String(entry?.name || emoji).trim() || emoji;
+  return makeEmoji(emoji, name, normalizeEmojiKeywords(name, entry?.keywords));
+}
+
+function normalizeEmojiCategories(categories = []) {
+  return Array.isArray(categories)
+    ? categories
+      .map((category) => ({
+        id: String(category?.id || "").trim(),
+        label: String(category?.label || "").trim(),
+        emojis: Array.isArray(category?.emojis)
+          ? category.emojis.map(normalizeEmojiEntry).filter(Boolean)
+          : []
+      }))
+      .filter((category) => category.id && category.label && category.emojis.length)
+    : [];
+}
+
+const EMOJI_CATEGORIES = [
+  { id: "recent", label: "Recent", emojis: [] },
+  { id: "frequent", label: "Most Used", emojis: [] },
+  { id: "all", label: "All", emojis: [] },
+  ...normalizeEmojiCategories(window.OmeletteEmojiCatalog || [])
 ];
 
 const elements = {};
@@ -619,6 +411,7 @@ Object.assign(elements, {
   metricsScreenButton: document.querySelector("#metrics-screen-button"),
   frameMakerToolbarButton: document.querySelector("#frame-maker-toolbar-button"),
   commentGeneratorToolbarButton: document.querySelector("#comment-generator-toolbar-button"),
+  replyManagerToolbarButton: document.querySelector("#reply-manager-toolbar-button"),
   themeToggleButton: document.querySelector("#theme-toggle-button"),
   openSettingsButton: document.querySelector("#open-settings-button"),
   closeSettingsButton: document.querySelector("#close-settings-button"),
@@ -626,6 +419,7 @@ Object.assign(elements, {
   bannerStatusMessage: document.querySelector("#banner-status-message"),
   schedulerStatusMessage: document.querySelector("#scheduler-status-message"),
   settingsModal: document.querySelector("#settings-modal"),
+  settingsModalTitle: document.querySelector("#settings-modal-title"),
   categoryForm: document.querySelector("#category-form"),
   openCategoryWizard: document.querySelector("#open-category-wizard"),
   closeCategoryModal: document.querySelector("#close-category-modal"),
@@ -680,6 +474,8 @@ Object.assign(elements, {
   postEditorPublish: document.querySelector("#post-editor-publish"),
   postEditorDelete: document.querySelector("#post-editor-delete"),
   slotRecurringTime: document.querySelector("#slot-recurring-time"),
+  slotRecurringTimePicker: document.querySelector("#slot-recurring-time-picker"),
+  slotRecurringDaily: document.querySelector("#slot-recurring-daily"),
   recurringWeekdays: [...document.querySelectorAll("[data-weekday]")],
   previousRange: document.querySelector("#previous-range"),
   nextRange: document.querySelector("#next-range"),
@@ -767,18 +563,18 @@ elements.frameRecipeColorPickers = FRAME_RECIPE_SLOT_NUMBERS.map((slot) => docum
 elements.frameBackgroundBandOptions = Array.from(document.querySelectorAll("[data-frame-background-multiplier]"));
 elements.frameBackgroundBandValue = document.querySelector("#frame-background-band-value");
 
-const createArchiveUi = window.OmletteArchiveUI?.createArchiveUi;
-const createArchiveController = window.OmletteArchiveController?.createArchiveController;
-const createSettingsController = window.OmletteSettingsController?.createSettingsController;
+const createArchiveUi = window.OmeletteArchiveUI?.createArchiveUi;
+const createArchiveController = window.OmeletteArchiveController?.createArchiveController;
+const createSettingsController = window.OmeletteSettingsController?.createSettingsController;
 
 if (typeof createArchiveUi !== "function") {
-  throw new Error("OmletteArchiveUI.createArchiveUi is not available.");
+  throw new Error("OmeletteArchiveUI.createArchiveUi is not available.");
 }
 if (typeof createArchiveController !== "function") {
-  throw new Error("OmletteArchiveController.createArchiveController is not available.");
+  throw new Error("OmeletteArchiveController.createArchiveController is not available.");
 }
 if (typeof createSettingsController !== "function") {
-  throw new Error("OmletteSettingsController.createSettingsController is not available.");
+  throw new Error("OmeletteSettingsController.createSettingsController is not available.");
 }
 
 const archiveUi = createArchiveUi({
@@ -1200,12 +996,43 @@ async function bootstrap() {
   bindEvents();
   syncDefaults();
   render();
+  if (!state.data.settings.pages.length) {
+    state.onboardingRequired = true;
+    openSettingsModal();
+    if (elements.onboardingStatus) {
+      elements.onboardingStatus.textContent = "Connect Facebook to start using Omelette.";
+    }
+    render();
+  }
   settingsController.refreshPageStatuses().catch(() => {});
   startPageStatusRefreshLoop();
+  startScheduleAutoRefreshLoop();
+}
+
+function normalizeRecentEmojis(recentEmojis) {
+  return Array.isArray(recentEmojis)
+    ? recentEmojis
+      .filter((entry) => typeof entry === "string" && entry.trim())
+      .slice(0, EMOJI_RECENT_STORAGE_LIMIT)
+    : [];
+}
+
+function normalizeEmojiUsage(emojiUsage) {
+  if (!emojiUsage || typeof emojiUsage !== "object" || Array.isArray(emojiUsage)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(emojiUsage)
+      .map(([emoji, count]) => [String(emoji || "").trim(), Math.max(0, Math.round(Number(count) || 0))])
+      .filter(([emoji, count]) => emoji && count > 0)
+  );
 }
 
 function normalizeState(data) {
+  const rawSettings = data?.settings || {};
   const normalizedArchive = normalizeArchiveSettings(data?.settings?.archive || {});
+  const recentEmojis = normalizeRecentEmojis(rawSettings.recentEmojis);
+  const emojiUsage = normalizeEmojiUsage(rawSettings.emojiUsage);
   return {
     settings: {
       graphVersion: "v22.0",
@@ -1222,13 +1049,16 @@ function normalizeState(data) {
       },
       defaultPageId: "",
       recentEmojis: [],
+      emojiUsage: {},
       pages: [],
-      ...(data?.settings || {}),
+      ...rawSettings,
       archive: normalizedArchive,
+      recentEmojis,
+      emojiUsage
     },
     categories: Array.isArray(data?.categories) ? data.categories.map(normalizeCategory) : [],
     queueItems: Array.isArray(data?.queueItems) ? data.queueItems.map(normalizeQueueItem) : [],
-    scheduleSlots: Array.isArray(data?.scheduleSlots) ? data.scheduleSlots : []
+    scheduleSlots: Array.isArray(data?.scheduleSlots) ? data.scheduleSlots.map(normalizeScheduleSlot) : []
   };
 }
 
@@ -1247,10 +1077,6 @@ function normalizeCategory(category) {
       weekdays
     }
   };
-}
-
-function makeEmoji(emoji, name, keywords = []) {
-  return { emoji, name, keywords };
 }
 
 function on(element, eventName, handler) {
@@ -1287,6 +1113,11 @@ function normalizeQueueItem(item = {}) {
     publishedObjectId: item?.publishedObjectId || "",
     publishedPostId: item?.publishedPostId || "",
     publishedCommentId: item?.publishedCommentId || "",
+    facebookScheduledObjectId: item?.facebookScheduledObjectId || "",
+    facebookScheduledPostId: item?.facebookScheduledPostId || "",
+    facebookScheduledAt: item?.facebookScheduledAt || "",
+    facebookScheduledPublishTime: item?.facebookScheduledPublishTime || "",
+    livePostResolvedAt: item?.livePostResolvedAt || "",
     firstCommentStatus: item?.firstComment ? item?.firstCommentStatus || "pending" : "none",
     firstCommentRetryCount: Number(item?.firstCommentRetryCount) || 0,
     nextFirstCommentRetryAt: item?.nextFirstCommentRetryAt || "",
@@ -1295,6 +1126,31 @@ function normalizeQueueItem(item = {}) {
     firstCommentLastError: item?.firstCommentLastError || "",
     errorMessage: item?.errorMessage || "",
     ...normalizedMedia
+  };
+}
+
+function normalizeScheduleSlot(slot = {}) {
+  return {
+    ...slot,
+    id: slot?.id || crypto.randomUUID(),
+    pageId: slot?.pageId || "",
+    categoryId: slot?.categoryId || "",
+    scheduledAt: slot?.scheduledAt || new Date().toISOString(),
+    publishAt: slot?.publishAt || slot?.scheduledAt || new Date().toISOString(),
+    status: slot?.status || "scheduled",
+    assignedQueueItemId: slot?.assignedQueueItemId || "",
+    publishedObjectId: slot?.publishedObjectId || "",
+    publishedPostId: slot?.publishedPostId || "",
+    publishedCommentId: slot?.publishedCommentId || "",
+    facebookScheduledObjectId: slot?.facebookScheduledObjectId || "",
+    facebookScheduledPostId: slot?.facebookScheduledPostId || "",
+    facebookScheduledAt: slot?.facebookScheduledAt || "",
+    facebookScheduledPublishTime: slot?.facebookScheduledPublishTime || "",
+    livePostResolvedAt: slot?.livePostResolvedAt || "",
+    errorMessage: slot?.errorMessage || "",
+    retryCount: Number(slot?.retryCount) || 0,
+    nextRetryAt: slot?.nextRetryAt || "",
+    lastAttemptAt: slot?.lastAttemptAt || ""
   };
 }
 
@@ -1412,6 +1268,7 @@ function bindEvents() {
   on(elements.metricsScreenButton, "click", () => setActiveScreen("metrics"));
   bindThemeToggle();
   on(elements.commentGeneratorToolbarButton, "click", openCommentGeneratorPanel);
+  on(elements.replyManagerToolbarButton, "click", openReplyManager);
   on(elements.openCommentGeneratorSettings, "click", openCommentGeneratorPanel);
   on(elements.commentGeneratorAddBucket, "click", onAddCommentBucket);
   on(elements.closeCommentGeneratorButton, "click", closeCommentGeneratorPanel);
@@ -1422,6 +1279,11 @@ function bindEvents() {
   on(elements.categoryForm, "submit", onCategorySubmit);
   on(elements.openCategoryWizard, "click", openCategoryModal);
   on(elements.closeCategoryModal, "click", closeCategoryModal);
+  on(elements.slotRecurringTimePicker, "click", openRecurringTimePicker);
+  on(elements.slotRecurringDaily, "change", onDailyScheduleToggle);
+  elements.recurringWeekdays.forEach((checkbox) => {
+    on(checkbox, "change", syncDailyScheduleToggle);
+  });
   on(elements.queueForm, "submit", onQueueSubmit);
   on(elements.queueCancelButton, "click", () => closeComposerModal());
   on(elements.closeComposerButton, "click", () => closeComposerModal());
@@ -1432,6 +1294,7 @@ function bindEvents() {
   on(elements.pickMediaButton, "click", onPickMedia);
   on(elements.openEmojiButton, "click", openEmojiModal);
   on(elements.openFrameButton, "click", openFrameModal);
+  on(elements.queueUseFrame, "change", onQueueUseFrameChange);
   on(elements.generateCommentButton, "click", onGenerateComment);
   on(elements.postEditorPickMedia, "click", onPickEditorMedia);
   on(elements.postEditorOpenEmoji, "click", openEmojiModal);
@@ -1455,12 +1318,30 @@ function bindEvents() {
 
 function openSettingsModal() {
   elements.settingsModal.classList.remove("hidden");
+  if (elements.settingsModalTitle) {
+    elements.settingsModalTitle.textContent = state.onboardingRequired ? "Connect Facebook" : "Settings";
+  }
   settingsController.loadOnboardingConfig().catch(() => {});
   settingsController.loadOnboardingDiagnostics().catch(() => {});
 }
 
+async function openReplyManager() {
+  try {
+    await window.schedulerApi.openReplyManager();
+  } catch (error) {
+    setStatusMessage(error?.message || "Could not open Reply Manager.");
+  }
+}
+
 function closeSettingsModal() {
+  if (state.onboardingRequired && !state.data.settings.pages.length) {
+    if (elements.onboardingStatus) {
+      elements.onboardingStatus.textContent = "Connect Facebook to start using Omelette.";
+    }
+    return;
+  }
   elements.settingsModal.classList.add("hidden");
+  flushPendingScheduleAutoRefresh();
 }
 
 function openArchiveSettings() {
@@ -1483,6 +1364,7 @@ function openCommentGeneratorPanel() {
 
 function closeCommentGeneratorPanel() {
   elements.commentGeneratorModal?.classList.add("hidden");
+  flushPendingScheduleAutoRefresh();
 }
 
 function openQueueComposer(categoryId) {
@@ -1502,6 +1384,7 @@ function closeComposerModal({ reset = true } = {}) {
     resetQueueForm();
   }
   elements.composerModal?.classList.add("hidden");
+  flushPendingScheduleAutoRefresh();
 }
 
 function openQueueDrawer(categoryId) {
@@ -1522,6 +1405,7 @@ function openDayDetailModal(dateKey) {
 
 function closeDayDetailModal() {
   elements.dayDetailModal?.classList.add("hidden");
+  flushPendingScheduleAutoRefresh();
 }
 
 function openEmojiModal() {
@@ -1533,6 +1417,7 @@ function openEmojiModal() {
 
 function closeEmojiModal() {
   elements.emojiModal.classList.add("hidden");
+  flushPendingScheduleAutoRefresh();
 }
 
 function onEmojiSearch(event) {
@@ -1561,7 +1446,7 @@ function renderEmojiGrid() {
   const emojis = getVisibleEmojiEntries();
   elements.emojiGrid.innerHTML = "";
   if (!emojis.length) {
-    elements.emojiGrid.innerHTML = `<div class="card"><div class="muted">${state.emojiSearchQuery ? "No emoji matched your search." : "Your recent emoji will appear here after you use them."}</div></div>`;
+    elements.emojiGrid.innerHTML = `<div class="card"><div class="muted">${getEmptyEmojiStateMessage()}</div></div>`;
     return;
   }
   emojis.forEach((emoji) => {
@@ -1602,10 +1487,11 @@ function getVisibleEmojiEntries() {
   }
 
   if (state.activeEmojiCategory === "recent") {
-    const recents = Array.isArray(state.data.settings.recentEmojis) ? state.data.settings.recentEmojis : [];
-    return recents
-      .map((emoji) => allEntries.find((entry) => entry.emoji === emoji))
-      .filter(Boolean);
+    return buildRecentEmojiEntries(allEntries);
+  }
+
+  if (state.activeEmojiCategory === "frequent") {
+    return buildFrequentEmojiEntries(allEntries);
   }
 
   if (state.activeEmojiCategory === "all") {
@@ -1615,11 +1501,57 @@ function getVisibleEmojiEntries() {
   return (EMOJI_CATEGORIES.find((entry) => entry.id === state.activeEmojiCategory)?.emojis || []);
 }
 
+function getEmptyEmojiStateMessage() {
+  if (state.emojiSearchQuery) {
+    return "No emoji matched your search.";
+  }
+  if (state.activeEmojiCategory === "frequent") {
+    return "Your 10 most-used emoji will appear here after you use them.";
+  }
+  if (state.activeEmojiCategory === "recent") {
+    return "Your 5 most recent emoji will appear here after you use them.";
+  }
+  return "No emoji are available in this category.";
+}
+
+function resolveEmojiEntry(allEntries, emoji) {
+  return allEntries.find((entry) => entry.emoji === emoji) || makeEmoji(emoji, `Emoji ${emoji}`, []);
+}
+
+function buildRecentEmojiEntries(allEntries) {
+  return normalizeRecentEmojis(state.data.settings.recentEmojis)
+    .slice(0, EMOJI_RECENT_DISPLAY_LIMIT)
+    .map((emoji) => resolveEmojiEntry(allEntries, emoji))
+    .filter(Boolean);
+}
+
+function buildFrequentEmojiEntries(allEntries) {
+  const usage = normalizeEmojiUsage(state.data.settings.emojiUsage);
+  const recentRank = new Map(
+    normalizeRecentEmojis(state.data.settings.recentEmojis).map((emoji, index) => [emoji, index])
+  );
+  return Object.entries(usage)
+    .sort((left, right) => {
+      if (right[1] !== left[1]) {
+        return right[1] - left[1];
+      }
+      const leftRank = recentRank.has(left[0]) ? recentRank.get(left[0]) : Number.MAX_SAFE_INTEGER;
+      const rightRank = recentRank.has(right[0]) ? recentRank.get(right[0]) : Number.MAX_SAFE_INTEGER;
+      if (leftRank !== rightRank) {
+        return leftRank - rightRank;
+      }
+      return left[0].localeCompare(right[0]);
+    })
+    .slice(0, EMOJI_FREQUENT_DISPLAY_LIMIT)
+    .map(([emoji]) => resolveEmojiEntry(allEntries, emoji))
+    .filter(Boolean);
+}
+
 function buildAllEmojiEntries() {
   const seen = new Set();
   const entries = [];
   EMOJI_CATEGORIES
-    .filter((category) => !["recent", "all"].includes(category.id))
+    .filter((category) => !["recent", "frequent", "all"].includes(category.id))
     .forEach((category) => {
       category.emojis.forEach((entry) => {
         if (seen.has(entry.emoji)) {
@@ -1645,20 +1577,29 @@ async function insertEmoji(emoji) {
   field.focus();
   field.setSelectionRange(nextCursor, nextCursor);
   state.activeTextFieldId = field.id;
-  await rememberRecentEmoji(emoji);
+  await trackEmojiUsage(emoji);
   renderEmojiTabs();
   renderEmojiGrid();
 }
 
-async function rememberRecentEmoji(emoji) {
-  const existing = Array.isArray(state.data.settings.recentEmojis) ? state.data.settings.recentEmojis : [];
-  state.data.settings.recentEmojis = [emoji, ...existing.filter((entry) => entry !== emoji)].slice(0, 10);
+async function trackEmojiUsage(emoji) {
+  const recentEmojis = normalizeRecentEmojis(state.data.settings.recentEmojis);
+  const emojiUsage = normalizeEmojiUsage(state.data.settings.emojiUsage);
+  state.data.settings.recentEmojis = [emoji, ...recentEmojis.filter((entry) => entry !== emoji)].slice(0, EMOJI_RECENT_STORAGE_LIMIT);
+  state.data.settings.emojiUsage = {
+    ...emojiUsage,
+    [emoji]: (emojiUsage[emoji] || 0) + 1
+  };
   await persist();
 }
 
 async function setActiveScreen(screen) {
   state.activeScreen = screen;
   render();
+  if (screen === "schedule") {
+    await refreshScheduleScreenState("screen-change");
+    return;
+  }
   if (screen === "metrics" && state.metrics.selectedPageId && !state.metrics.summary && !state.metrics.loading) {
     await loadMetrics();
   }
@@ -1707,6 +1648,7 @@ function closePostEditor() {
   state.editorFrameOutputPath = "";
   state.editorFrameSettings = {};
   renderSavedFrameProfileSelectors();
+  flushPendingScheduleAutoRefresh();
 }
 
 function syncDefaults() {
@@ -1818,7 +1760,7 @@ async function onCategorySubmit(event) {
   } else {
     state.data.categories.push(nextCategory);
   }
-  state.data.scheduleSlots.push(...buildRecurringSlots(pageId, categoryId));
+  appendUniqueScheduleSlots(buildRecurringSlots(pageId, categoryId));
   state.activeCategoryId = categoryId;
   await persist();
   elements.categoryForm.reset();
@@ -1828,7 +1770,42 @@ async function onCategorySubmit(event) {
   render();
 }
 
+function onDailyScheduleToggle() {
+  const isDaily = Boolean(elements.slotRecurringDaily?.checked);
+  elements.recurringWeekdays.forEach((checkbox) => {
+    checkbox.checked = isDaily;
+  });
+}
+
+function syncDailyScheduleToggle() {
+  if (!elements.slotRecurringDaily) {
+    return;
+  }
+  elements.slotRecurringDaily.checked = elements.recurringWeekdays.every((checkbox) => checkbox.checked);
+}
+
+function openRecurringTimePicker() {
+  if (!elements.slotRecurringTime) {
+    return;
+  }
+  elements.slotRecurringTime.focus();
+  if (typeof elements.slotRecurringTime.showPicker === "function") {
+    try {
+      elements.slotRecurringTime.showPicker();
+      return;
+    } catch {}
+  }
+  elements.slotRecurringTime.click();
+}
+
 async function deleteCategory(categoryId) {
+  const queueItemIds = state.data.queueItems
+    .filter((item) => item.categoryId === categoryId)
+    .map((item) => item.id);
+  const scheduleSlotIds = state.data.scheduleSlots
+    .filter((slot) => slot.categoryId === categoryId)
+    .map((slot) => slot.id);
+  markRendererDeletions({ categoryIds: [categoryId], queueItemIds, scheduleSlotIds });
   state.data.categories = state.data.categories.filter((category) => category.id !== categoryId);
   state.data.queueItems = state.data.queueItems.filter((item) => item.categoryId !== categoryId);
   state.data.scheduleSlots = state.data.scheduleSlots.filter((slot) => slot.categoryId !== categoryId);
@@ -1891,10 +1868,15 @@ function openCategoryModal(categoryId = "") {
     elements.recurringWeekdays.forEach((checkbox) => {
       checkbox.checked = weekdays.has(Number(checkbox.dataset.weekday));
     });
+    syncDailyScheduleToggle();
   } else {
     elements.categoryForm.reset();
     elements.categoryColor.value = "#2563eb";
+    elements.categoryCue.value = "Queue";
     elements.slotRecurringTime.value = "07:30";
+    if (elements.slotRecurringDaily) {
+      elements.slotRecurringDaily.checked = false;
+    }
     elements.recurringWeekdays.forEach((checkbox) => {
       checkbox.checked = false;
     });
@@ -1905,25 +1887,24 @@ function openCategoryModal(categoryId = "") {
 
 function closeCategoryModal() {
   elements.categoryModal.classList.add("hidden");
+  flushPendingScheduleAutoRefresh();
 }
 
 async function onPickMedia() {
   state.activeMediaTarget = "composer";
-  const result = await window.schedulerApi.pickMedia({ archive: getArchiveSettings() });
+  const result = await window.schedulerApi.pickMedia({});
   if (result.canceled) {
     return;
   }
   state.frameSourcePath = result.path;
   state.draftMediaPath = result.path;
-  if (result.archiveInfo) {
-    archiveController.syncInfo(result.archiveInfo, true);
-    renderArchivePanel();
-  }
   state.framePreviewPath = "";
   state.frameOutputPath = "";
   renderMediaPreview();
   if (elements.queueUseFrame.checked && isImagePath(result.path)) {
-    openFrameModal();
+    await generateFrameForComposer().catch((error) => {
+      setStatusMessage(error?.message || "Frame generation failed.");
+    });
   }
 }
 
@@ -1975,6 +1956,30 @@ async function onGenerateEditorComment() {
   }
 }
 
+async function archiveDraftMediaForSubmit() {
+  const sourcePath = state.frameSourcePath || state.draftMediaPath;
+  if (!sourcePath) {
+    return "";
+  }
+  const archiveSettings = getArchiveSettings();
+  if (!archiveSettings.enabled) {
+    return sourcePath;
+  }
+  const result = await window.schedulerApi.archiveMedia([sourcePath], archiveSettings);
+  if (result.archiveInfo) {
+    archiveController.syncInfo(result.archiveInfo, true);
+    renderArchivePanel();
+  }
+  const archivedPath = result.path || result.paths?.[0] || sourcePath;
+  if (state.frameSourcePath === sourcePath) {
+    state.frameSourcePath = archivedPath;
+  }
+  if (state.draftMediaPath === sourcePath) {
+    state.draftMediaPath = archivedPath;
+  }
+  return archivedPath;
+}
+
 async function onQueueSubmit(event) {
   event.preventDefault();
   const activeCategory = state.data.categories.find((category) => category.id === state.activeCategoryId);
@@ -1990,12 +1995,13 @@ async function onQueueSubmit(event) {
     if (elements.queueUseFrame.checked && isImagePath(state.frameSourcePath || state.draftMediaPath)) {
       await applyFrameRecipeToTarget("composer");
     }
+    const archivedMediaPath = await archiveDraftMediaForSubmit();
 
     const existing = state.data.queueItems.find((item) => item.id === state.editingQueueItemId);
     const normalizedMedia = normalizeQueueItemMedia({
       type,
       useFrame: elements.queueUseFrame.checked,
-      mediaPath: state.frameSourcePath || state.draftMediaPath,
+      mediaPath: archivedMediaPath || state.frameSourcePath || state.draftMediaPath,
       finalMediaPath: state.frameOutputPath || state.draftMediaPath,
       frameSettings: state.frameSettings
     });
@@ -2016,6 +2022,11 @@ async function onQueueSubmit(event) {
       publishedObjectId: existing?.publishedObjectId || "",
       publishedPostId: existing?.publishedPostId || "",
       publishedCommentId: existing?.publishedCommentId || "",
+      facebookScheduledObjectId: existing?.facebookScheduledObjectId || "",
+      facebookScheduledPostId: existing?.facebookScheduledPostId || "",
+      facebookScheduledAt: existing?.facebookScheduledAt || "",
+      facebookScheduledPublishTime: existing?.facebookScheduledPublishTime || "",
+      livePostResolvedAt: existing?.livePostResolvedAt || "",
       firstCommentStatus: elements.queueFirstComment.value.trim() ? existing?.firstCommentStatus || "pending" : "none",
       firstCommentRetryCount: existing?.firstCommentRetryCount || 0,
       nextFirstCommentRetryAt: existing?.nextFirstCommentRetryAt || "",
@@ -2091,12 +2102,58 @@ function resetRangeToToday() {
 
 function openFrameModal() {
   state.activeMediaTarget = "composer";
-  if (!state.frameSourcePath || !isImagePath(state.frameSourcePath)) {
-    elements.frameStatus.textContent = "Choose an image first. Videos and text posts cannot be framed.";
+  generateFrameForComposer().catch((error) => {
+    setStatusMessage(error?.message || "Frame generation failed.");
+  });
+}
+
+function onQueueUseFrameChange() {
+  if (!elements.queueUseFrame.checked) {
+    state.framePreviewPath = "";
+    state.frameOutputPath = "";
+    state.draftMediaPath = state.frameSourcePath || state.draftMediaPath;
+    renderMediaPreview();
+    setStatusMessage("Frame removed. The source image will be used.");
     return;
   }
-  syncFrameControls();
-  elements.frameModal.classList.remove("hidden");
+  if (state.frameSourcePath && isImagePath(state.frameSourcePath)) {
+    generateFrameForComposer().catch((error) => {
+      setStatusMessage(error?.message || "Frame generation failed.");
+    });
+  }
+}
+
+async function generateFrameForComposer() {
+  state.activeMediaTarget = "composer";
+  if (!state.frameSourcePath || !isImagePath(state.frameSourcePath)) {
+    setStatusMessage("Choose an image before generating a frame.");
+    return null;
+  }
+  await ensureFrameProfilesLoaded();
+  const selectedProfileId = elements.queueFrameProfile?.value || state.frameSettings.profileId || "";
+  if (selectedProfileId) {
+    state.frameSettings = settingsFromFrameProfile(selectedProfileId, state.frameSettings);
+  }
+  state.frameSettings = {
+    ...state.frameSettings,
+    recipeShuffleSeed: `${Date.now()}-${Math.random()}`
+  };
+  setStatusMessage("Generating frame...");
+  const result = await applyFrameRecipeToTarget("composer");
+  renderMediaPreview();
+  setStatusMessage(`Frame generated${result?.usedPattern ? ` (${result.usedPattern})` : ""}.`);
+  return result;
+}
+
+async function ensureFrameProfilesLoaded() {
+  if (state.frameMakerProfiles.length > 0) {
+    return;
+  }
+  const frameMaker = getFrameMakerBridge();
+  if (typeof frameMaker.getProfiles === "function") {
+    state.frameMakerProfiles = await frameMaker.getProfiles();
+    renderSavedFrameProfileSelectors();
+  }
 }
 
 function openFrameModalForEditor() {
@@ -2130,6 +2187,7 @@ async function openFrameMakerPanel() {
 
 function closeFrameModal() {
   elements.frameModal.classList.add("hidden");
+  flushPendingScheduleAutoRefresh();
 }
 
 async function loadFrameMakerResources() {
@@ -2436,7 +2494,7 @@ function resolveExecutedFramePatterns(settings = {}, seedInput = "") {
 
 function createFrameRecipeRandom(seedInput) {
   let seed = 0;
-  const source = String(seedInput || "omlette-frame-recipe");
+  const source = String(seedInput || "omelette-frame-recipe");
   for (let index = 0; index < source.length; index += 1) {
     seed = (seed * 31 + source.charCodeAt(index)) >>> 0;
   }
@@ -3321,7 +3379,7 @@ async function onSaveFrameProfile() {
   try {
     const frameMaker = getFrameMakerBridge();
     if (typeof frameMaker.saveProfile !== "function" || typeof frameMaker.getProfiles !== "function") {
-      throw new Error(`Frame Maker profiles are not available in this runtime. Restart Omlette and try again. ${describeFrameMakerBridge()}`);
+      throw new Error(`Frame Maker profiles are not available in this runtime. Restart Omelette and try again. ${describeFrameMakerBridge()}`);
     }
     const profile = await frameMaker.saveProfile(name, collectFrameSettings());
     state.frameMakerProfiles = await frameMaker.getProfiles();
@@ -3408,7 +3466,6 @@ async function applyFrameRecipeToTarget(target) {
   } else {
     state.framePreviewPath = result.outputPath;
     state.frameOutputPath = result.outputPath;
-    state.draftMediaPath = result.outputPath;
   }
   return result;
 }
@@ -3552,7 +3609,12 @@ async function onPublishEditedPostNow() {
 }
 
 async function deleteQueueItem(queueItemId) {
+  const scheduleSlotIds = state.data.scheduleSlots
+    .filter((slot) => slot.assignedQueueItemId === queueItemId)
+    .map((slot) => slot.id);
+  markRendererDeletions({ queueItemIds: [queueItemId], scheduleSlotIds });
   state.data.queueItems = state.data.queueItems.filter((item) => item.id !== queueItemId);
+  state.data.scheduleSlots = state.data.scheduleSlots.filter((slot) => slot.assignedQueueItemId !== queueItemId);
   if (state.editingQueueItemId === queueItemId) {
     resetQueueForm();
   }
@@ -3561,6 +3623,7 @@ async function deleteQueueItem(queueItemId) {
 }
 
 async function deleteSlot(slotId) {
+  markRendererDeletions({ scheduleSlotIds: [slotId] });
   state.data.scheduleSlots = state.data.scheduleSlots.filter((slot) => slot.id !== slotId);
   if (state.selectedSlotId === slotId) {
     state.selectedSlotId = "";
@@ -3617,6 +3680,11 @@ async function moveSlot(slotId, dateKey, hourOverride) {
   slot.scheduledAt = current.toISOString();
   slot.status = "scheduled";
   slot.errorMessage = "";
+  slot.facebookScheduledObjectId = "";
+  slot.facebookScheduledPostId = "";
+  slot.facebookScheduledAt = "";
+  slot.facebookScheduledPublishTime = "";
+  slot.livePostResolvedAt = "";
   assignSlotPublishTime(slot);
   await persist();
   state.selectedDate = dateKey;
@@ -3625,6 +3693,7 @@ async function moveSlot(slotId, dateKey, hourOverride) {
 
 function render() {
   applyTheme();
+  document.body.classList.toggle("onboarding-required", Boolean(state.onboardingRequired));
   renderSettings();
   renderArchivePanel();
   renderPageStatusBanner();
@@ -3638,15 +3707,16 @@ function render() {
   renderMetrics();
   renderMediaPreview();
   renderEditorMediaPreview();
+  flushPendingScheduleAutoRefresh();
 }
 
 function renderScreenState() {
-  state.activeScreen = "schedule";
-  elements.scheduleScreenButton?.classList.add("is-active");
-  elements.metricsScreenButton?.classList.remove("is-active");
-  document.querySelector(".sidebar")?.classList.remove("hidden");
-  document.querySelector(".workspace")?.classList.remove("hidden");
-  elements.metricsScreen?.classList.add("hidden");
+  const showingMetrics = state.activeScreen === "metrics";
+  elements.scheduleScreenButton?.classList.toggle("is-active", !showingMetrics);
+  elements.metricsScreenButton?.classList.toggle("is-active", showingMetrics);
+  document.querySelector(".sidebar")?.classList.toggle("hidden", showingMetrics);
+  document.querySelector(".workspace")?.classList.toggle("hidden", showingMetrics);
+  elements.metricsScreen?.classList.toggle("hidden", !showingMetrics);
 }
 
 function renderSchedulerHealth() {
@@ -3656,6 +3726,7 @@ function renderSchedulerHealth() {
   const retrying = state.data.scheduleSlots.filter((slot) => slot.status === "retrying").length;
   const failed = state.data.scheduleSlots.filter((slot) => slot.status === "failed").length;
   const waiting = state.data.scheduleSlots.filter((slot) => slot.status === "awaiting-content").length;
+  const facebookScheduled = state.data.scheduleSlots.filter((slot) => slot.status === "facebook-scheduled").length;
 
   if (failed > 0) {
     elements.schedulerStatusMessage.textContent = `${failed} slot${failed === 1 ? "" : "s"} need manual attention. Check failed items in the queue or calendar.`;
@@ -3667,6 +3738,10 @@ function renderSchedulerHealth() {
   }
   if (waiting > 0) {
     elements.schedulerStatusMessage.textContent = `${waiting} slot${waiting === 1 ? "" : "s"} waiting for queued content.`;
+    return;
+  }
+  if (facebookScheduled > 0) {
+    elements.schedulerStatusMessage.textContent = `${facebookScheduled} slot${facebookScheduled === 1 ? "" : "s"} scheduled inside Facebook. Omelette will add promo comments after they go live.`;
     return;
   }
   elements.schedulerStatusMessage.textContent = "Scheduler health looks clear.";
@@ -3815,7 +3890,7 @@ function renderSettings() {
     elements.settingsAppId.value = state.data.settings.appId || "";
   }
   if (elements.settingsAppSecret) {
-    elements.settingsAppSecret.value = "";
+    elements.settingsAppSecret.value = elements.settingsAppSecret.value || "";
   }
   if (elements.settingsRedirectUri) {
     elements.settingsRedirectUri.value = state.data.settings.redirectUri || "";
@@ -4065,6 +4140,110 @@ function startPageStatusRefreshLoop() {
   }, PAGE_STATUS_REFRESH_INTERVAL_MS);
 }
 
+function millisecondsUntilNextScheduleRefresh(now = new Date()) {
+  const next = new Date(now);
+  if (now.getMinutes() < 30) {
+    next.setMinutes(30, 0, 500);
+  } else {
+    next.setHours(now.getHours() + 1, 0, 0, 500);
+  }
+  return Math.max(1_000, next.getTime() - now.getTime());
+}
+
+function isElementVisible(element) {
+  return Boolean(element) && !element.classList.contains("hidden");
+}
+
+function isScheduleAutoRefreshBlocked() {
+  return document.hidden || [
+    elements.settingsModal,
+    elements.commentGeneratorModal,
+    elements.composerModal,
+    elements.postEditorModal,
+    elements.emojiModal,
+    elements.categoryModal,
+    elements.dayDetailModal,
+    elements.frameModal
+  ].some(isElementVisible);
+}
+
+function captureScheduleViewSnapshot() {
+  return {
+    selectedDate: state.selectedDate,
+    visibleDate: state.visibleDate instanceof Date ? state.visibleDate.toISOString() : "",
+    dayDetailDate: state.dayDetailDate,
+    selectedSlotId: state.selectedSlotId
+  };
+}
+
+function restoreScheduleViewSnapshot(snapshot = {}) {
+  const visibleDateMs = Date.parse(snapshot.visibleDate || "");
+  if (Number.isFinite(visibleDateMs)) {
+    state.visibleDate = new Date(visibleDateMs);
+  }
+  state.selectedDate = snapshot.selectedDate || state.selectedDate || toDateKey(new Date());
+  state.dayDetailDate = snapshot.dayDetailDate || "";
+  state.selectedSlotId = state.data.scheduleSlots.some((slot) => slot.id === snapshot.selectedSlotId)
+    ? snapshot.selectedSlotId
+    : "";
+  if (!state.data.categories.some((category) => category.id === state.activeCategoryId)) {
+    state.activeCategoryId = state.data.categories[0]?.id || "";
+  }
+}
+
+async function refreshScheduleScreenState(reason = "timer") {
+  if (state.activeScreen !== "schedule") {
+    pendingScheduleAutoRefresh = true;
+    return;
+  }
+  if (isScheduleAutoRefreshBlocked()) {
+    pendingScheduleAutoRefresh = true;
+    return;
+  }
+  const snapshot = captureScheduleViewSnapshot();
+  try {
+    const rawState = await window.schedulerApi.loadState();
+    state.data = normalizeState(rawState);
+    state.data.settings.theme = resolveTheme(rawState?.settings?.theme);
+    if (syncRollingCategorySlots()) {
+      await persist();
+    }
+    restoreScheduleViewSnapshot(snapshot);
+    pendingScheduleAutoRefresh = false;
+    render();
+  } catch (error) {
+    console.error(`Schedule refresh failed (${reason})`, error);
+  }
+}
+
+function flushPendingScheduleAutoRefresh() {
+  if (!pendingScheduleAutoRefresh || state.activeScreen !== "schedule" || isScheduleAutoRefreshBlocked()) {
+    return;
+  }
+  pendingScheduleAutoRefresh = false;
+  refreshScheduleScreenState("pending").catch((error) => {
+    console.error("Pending schedule refresh failed", error);
+  });
+}
+
+function scheduleNextScheduleAutoRefresh() {
+  if (typeof window.setTimeout !== "function") {
+    return;
+  }
+  scheduleAutoRefreshTimer = window.setTimeout(async () => {
+    scheduleAutoRefreshTimer = null;
+    await refreshScheduleScreenState("boundary");
+    scheduleNextScheduleAutoRefresh();
+  }, millisecondsUntilNextScheduleRefresh());
+}
+
+function startScheduleAutoRefreshLoop() {
+  if (scheduleAutoRefreshTimer || typeof window.setTimeout !== "function") {
+    return;
+  }
+  scheduleNextScheduleAutoRefresh();
+}
+
 function renderCategories() {
   elements.categoryList.innerHTML = "";
   if (state.data.categories.length === 0) {
@@ -4073,6 +4252,7 @@ function renderCategories() {
   }
   state.data.categories.forEach((category) => {
     const queued = state.data.queueItems.filter((item) => item.categoryId === category.id && item.status === "queued").length;
+    const pageName = destinationNameForId(category.pageId) || "No page selected";
     const card = document.createElement("article");
     card.className = "category-card";
     if (category.id === state.activeCategoryId) {
@@ -4080,7 +4260,9 @@ function renderCategories() {
     }
     card.innerHTML = `
       <div class="category-name-row">
-        <strong>${escapeHtml(category.name)}</strong>
+        <span class="category-color-dot" style="background:${escapeHtml(category.color || "#2563eb")}"></span>
+        <strong class="category-name-text">${escapeHtml(category.name)}</strong>
+        <span class="category-page-text">${escapeHtml(pageName)}</span>
       </div>
       <div class="category-primary-actions">
         <button class="button button-secondary" type="button" data-action="new-post">New Post</button>
@@ -4153,6 +4335,8 @@ function renderQueueList() {
   items.forEach((item, index) => {
     const category = categoryById(item.categoryId);
     const isPublishing = state.publishingQueueItemIds.has(item.id);
+    const canPublishNow = !["scheduled", "published"].includes(item.status);
+    const canModifyItem = item.status !== "scheduled";
     const commentStatusLabel = describeFirstCommentStatus(item);
     const card = document.createElement("article");
     card.className = "queue-card";
@@ -4162,9 +4346,9 @@ function renderQueueList() {
       <div class="section-head">
         <strong>${index + 1}. ${escapeHtml(item.text.slice(0, 80) || "Untitled queue item")}</strong>
         <div class="row compact-row">
-          <button class="button button-secondary" type="button" data-action="publish" ${isPublishing ? "disabled" : ""}>${isPublishing ? "Publishing..." : "Publish now"}</button>
-          <button class="button button-secondary" type="button" data-action="edit">Edit</button>
-          <button class="button button-secondary" type="button" data-action="delete">Delete</button>
+          <button class="button button-secondary" type="button" data-action="publish" ${isPublishing || !canPublishNow ? "disabled" : ""}>${isPublishing ? "Publishing..." : "Publish now"}</button>
+          <button class="button button-secondary" type="button" data-action="edit" ${canModifyItem ? "" : "disabled"}>Edit</button>
+          <button class="button button-secondary" type="button" data-action="delete" ${canModifyItem ? "" : "disabled"}>Delete</button>
         </div>
       </div>
       <div class="meta">${escapeHtml(destinationNameForId(item.pageId))} | ${escapeHtml(category?.name || item.categoryId)} | ${item.type}</div>
@@ -4308,13 +4492,15 @@ function renderSlotSnippet(slot, projectedAssignments = null) {
       ? "Failed"
       : slot.status === "published"
         ? "Published"
-        : "";
+        : slot.status === "facebook-scheduled"
+          ? "Scheduled in Facebook"
+          : "";
   return `
-    <button class="slot-pill ${slot.status} ${slot.id === state.selectedSlotId ? "is-selected" : ""}" draggable="${slot.status === "published" ? "false" : "true"}" data-slot-id="${slot.id}" style="border-left-color:${category?.color || "#2563eb"}">
-      <strong>${formatTime(slot.scheduledAt)}</strong>
-      <div>${escapeHtml(category?.name || "Category")}</div>
-      ${statusLabel ? `<div class="muted">${escapeHtml(statusLabel)}${slot.nextRetryAt ? ` | ${escapeHtml(formatRetryTime(slot.nextRetryAt))}` : ""}</div>` : ""}
-      <div class="muted">${escapeHtml(queueItem?.text?.slice(0, 44) || "Next queued post pending")}</div>
+    <button class="slot-pill ${slot.status} ${slot.id === state.selectedSlotId ? "is-selected" : ""}" draggable="${["published", "facebook-scheduled"].includes(slot.status) ? "false" : "true"}" data-slot-id="${slot.id}" style="border-left-color:${category?.color || "#2563eb"}">
+      <strong class="slot-pill-time">${formatTime(slot.scheduledAt)}</strong>
+      <div class="slot-pill-category">${escapeHtml(category?.name || "Category")}</div>
+      <div class="muted slot-pill-status">${statusLabel ? `${escapeHtml(statusLabel)}${slot.nextRetryAt ? ` | ${escapeHtml(formatRetryTime(slot.nextRetryAt))}` : ""}` : "&nbsp;"}</div>
+      <div class="muted slot-pill-text">${escapeHtml(queueItem?.text?.slice(0, 120) || "Next queued post pending")}</div>
     </button>
   `;
 }
@@ -4339,9 +4525,13 @@ function bindSchedulerInteractions(container, mode) {
       state.selectedSlotId = node.dataset.slotId;
       renderScheduler();
       const slot = state.data.scheduleSlots.find((entry) => entry.id === node.dataset.slotId);
-      const assigned = slot ? (queueItemById(slot.assignedQueueItemId) || projectedQueueItemFor(slot.id, buildProjectedAssignments())) : null;
+      const assigned = slot?.assignedQueueItemId ? queueItemById(slot.assignedQueueItemId) : null;
       if (assigned?.id) {
         openPostEditor(assigned.id);
+        return;
+      }
+      if (slot?.categoryId) {
+        openQueueComposer(slot.categoryId);
       }
     });
     node.addEventListener("dragstart", () => {
@@ -4363,7 +4553,9 @@ function bindSchedulerInteractions(container, mode) {
 
 function renderMediaPreview() {
   const previewPath = state.frameOutputPath || state.framePreviewPath || state.draftMediaPath;
-  elements.mediaPath.textContent = state.draftMediaPath || "No file selected";
+  elements.mediaPath.textContent = state.draftMediaPath
+    ? "Media selected"
+    : "No file selected";
   if (!previewPath) {
     elements.mediaPreview.innerHTML = `<div class="muted">Attach image or video media when needed.</div>`;
     return;
@@ -4531,27 +4723,33 @@ function buildRollingSlotsForSchedule(pageId, categoryId, schedule) {
   return slots;
 }
 
-function syncRollingCategorySlots() {
-  const existingKeys = new Set(
-    state.data.scheduleSlots
-      .filter((slot) => slot.status !== "published")
-      .map((slot) => `${slot.categoryId}::${slot.scheduledAt}`)
-  );
-  let changed = false;
+function slotIdentityKey(slot = {}) {
+  return `${slot.pageId || ""}::${slot.categoryId || ""}::${slot.scheduledAt || slot.publishAt || ""}`;
+}
 
-  state.data.categories.forEach((category) => {
-    const slots = buildRollingSlotsForSchedule(category.pageId, category.id, category.schedule);
-    slots.forEach((slot) => {
-      const key = `${slot.categoryId}::${slot.scheduledAt}`;
-      if (existingKeys.has(key)) {
-        return;
-      }
-      state.data.scheduleSlots.push(slot);
-      existingKeys.add(key);
-      changed = true;
-    });
+function appendUniqueScheduleSlots(slots = []) {
+  const existingKeys = new Set(state.data.scheduleSlots.map((slot) => slotIdentityKey(slot)));
+  let added = 0;
+  slots.forEach((slot) => {
+    const key = slotIdentityKey(slot);
+    if (existingKeys.has(key)) {
+      return;
+    }
+    state.data.scheduleSlots.push(slot);
+    existingKeys.add(key);
+    added += 1;
   });
+  return added;
+}
 
+function syncRollingCategorySlots() {
+  let changed = false;
+  state.data.categories.forEach((category) => {
+    const added = appendUniqueScheduleSlots(buildRollingSlotsForSchedule(category.pageId, category.id, category.schedule));
+    if (added > 0) {
+      changed = true;
+    }
+  });
   return changed;
 }
 
@@ -4563,8 +4761,14 @@ function createSlot(pageId, categoryId, scheduledAt) {
     scheduledAt: scheduledAt.toISOString(),
     status: "scheduled",
     assignedQueueItemId: "",
+    publishedObjectId: "",
     publishedPostId: "",
     publishedCommentId: "",
+    facebookScheduledObjectId: "",
+    facebookScheduledPostId: "",
+    facebookScheduledAt: "",
+    facebookScheduledPublishTime: "",
+    livePostResolvedAt: "",
     errorMessage: "",
     retryCount: 0,
     nextRetryAt: "",
@@ -4717,7 +4921,7 @@ function normalizeQueueItemMedia({ type = "text", useFrame = false, mediaPath = 
 }
 
 function statusRank(status) {
-  const order = { queued: 0, retrying: 1, failed: 2, published: 3 };
+  const order = { queued: 0, retrying: 1, scheduled: 2, failed: 3, published: 4 };
   return order[status] ?? 9;
 }
 
@@ -4835,6 +5039,9 @@ function describeFirstCommentStatus(item) {
   if (status === "retrying") {
     return "First comment retrying";
   }
+  if (status === "waiting-for-post") {
+    return "First comment waiting for live post";
+  }
   if (status === "failed") {
     return "First comment failed";
   }
@@ -4891,12 +5098,12 @@ function setStatusMessage(message) {
 applyTheme(readStoredTheme() || "light");
 renderScheduler();
 bootstrap().catch((error) => {
-  console.error("Omlette bootstrap failed", error);
+  console.error("Omelette bootstrap failed", error);
   bindThemeToggle();
   try {
     renderScheduler();
-    setStatusMessage("Omlette loaded with a partial startup failure. Core schedule view is still available.");
+    setStatusMessage("Omelette loaded with a partial startup failure. Core schedule view is still available.");
   } catch (renderError) {
-    console.error("Omlette fallback scheduler render failed", renderError);
+    console.error("Omelette fallback scheduler render failed", renderError);
   }
 });

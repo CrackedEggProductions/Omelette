@@ -6,28 +6,28 @@ const { createDefaultArchiveSettings, normalizeArchiveSettings } = require('../s
 
 let writeChain = Promise.resolve();
 
-function resolveOmletteDataDir() {
+function resolveOmeletteDataDir() {
   if (process.platform === 'win32' && process.env.APPDATA) {
-    return path.join(process.env.APPDATA, 'Omlette');
+    return path.join(process.env.APPDATA, 'Omelette');
   }
   if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'Omlette');
+    return path.join(os.homedir(), 'Library', 'Application Support', 'Omelette');
   }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'Omlette');
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'Omelette');
 }
 
 function resolveStoragePaths() {
-  const defaultConfigDir = path.join(resolveOmletteDataDir(), 'config');
-  const configDir = process.env.OMLETTE_CONFIG_DIR
-    ? path.resolve(process.env.OMLETTE_CONFIG_DIR)
+  const defaultConfigDir = path.join(resolveOmeletteDataDir(), 'config');
+  const configDir = process.env.OMELETTE_CONFIG_DIR
+    ? path.resolve(process.env.OMELETTE_CONFIG_DIR)
     : defaultConfigDir;
   return {
     configDir,
-    stateFile: process.env.OMLETTE_STATE_FILE
-      ? path.resolve(process.env.OMLETTE_STATE_FILE)
-      : path.join(configDir, 'omlette-state.json'),
-    backupDir: process.env.OMLETTE_BACKUP_DIR
-      ? path.resolve(process.env.OMLETTE_BACKUP_DIR)
+    stateFile: process.env.OMELETTE_STATE_FILE
+      ? path.resolve(process.env.OMELETTE_STATE_FILE)
+      : path.join(configDir, 'omelette-state.json'),
+    backupDir: process.env.OMELETTE_BACKUP_DIR
+      ? path.resolve(process.env.OMELETTE_BACKUP_DIR)
       : path.join(configDir, 'backups')
   };
 }
@@ -45,6 +45,7 @@ function createDefaultRenderer() {
       archive: createDefaultArchiveSettings(),
       defaultPageId: '',
       recentEmojis: [],
+      emojiUsage: {},
       pages: []
     },
     categories: [],
@@ -220,7 +221,7 @@ async function exportBackup() {
   const { backupDir } = resolveStoragePaths();
   const current = await loadFullState();
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupPath = path.join(backupDir, `omlette-backup-${timestamp}.json`);
+  const backupPath = path.join(backupDir, `omelette-backup-${timestamp}.json`);
   await fs.promises.writeFile(backupPath, JSON.stringify(current, null, 2));
   return { path: backupPath };
 }
@@ -240,11 +241,11 @@ async function importBackup(backupPath) {
   const raw = await fs.promises.readFile(source, 'utf8');
   const parsedJson = JSON.parse(raw);
   if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
-    throw new Error('Backup file is not valid Omlette state.');
+    throw new Error('Backup file is not valid Omelette state.');
   }
   const hasKnownSection = ['renderer', 'frameMaker', 'commentGenerator'].some((key) => key in parsedJson);
   if (!hasKnownSection) {
-    throw new Error('Backup file is missing Omlette state sections.');
+    throw new Error('Backup file is missing Omelette state sections.');
   }
   const parsed = normalizeFullState(parsedJson);
   await enqueueWrite(() => writeStateFile(parsed));

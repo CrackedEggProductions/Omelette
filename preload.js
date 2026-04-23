@@ -21,7 +21,7 @@ try {
   backend = new BackendService();
 } catch (error) {
   preloadError = error?.stack || error?.message || String(error);
-  console.error('Omlette preload failed to initialize BackendService:', error);
+  console.error('Omelette preload failed to initialize BackendService:', error);
 }
 
 function getFrameMakerDefaults() {
@@ -71,8 +71,17 @@ const schedulerApi = {
   exportBackup: () => (backend ? backend.exportBackup() : backendUnavailable('exportBackup')),
   importBackup: (path) => (backend ? backend.importBackup(path) : backendUnavailable('importBackup')),
   pickMedia: (options) => ipcRenderer.invoke('media:pick', options),
+  archiveMedia: (filePaths, archiveOptions) => ipcRenderer.invoke('media:archive', filePaths, archiveOptions),
   runPublisherNow: () => (backend && typeof backend.runPublisherNow === 'function' ? backend.runPublisherNow() : backendUnavailable('runPublisherNow')),
   publishQueueItemNow: (queueItemId) => (backend ? backend.publishQueueItemNow(queueItemId) : backendUnavailable('publishQueueItemNow')),
+  openReplyManager: () => ipcRenderer.invoke('reply-manager:open-window'),
+  getCommentsState: () => (backend ? backend.getCommentsState() : backendUnavailable('getCommentsState')),
+  refreshCommentsNow: () => (backend ? backend.refreshCommentsNow() : backendUnavailable('refreshCommentsNow')),
+  saveCommentsSettings: (settings) => (backend ? backend.saveCommentsSettings(settings) : backendUnavailable('saveCommentsSettings')),
+  sendCommentReply: (commentId, message) => (backend ? backend.sendCommentReply(commentId, message) : backendUnavailable('sendCommentReply')),
+  updateCommentStatus: (commentId, status) => (backend ? backend.updateCommentStatus(commentId, status) : backendUnavailable('updateCommentStatus')),
+  dismissAllOpenComments: () => (backend ? backend.dismissAllOpenComments() : backendUnavailable('dismissAllOpenComments')),
+  moderateComment: (commentId, action, options) => (backend ? backend.moderateComment(commentId, action, options) : backendUnavailable('moderateComment')),
   testConnection: () => (backend ? backend.testConnection() : backendUnavailable('testConnection')),
   testAllConnections: () => (backend ? backend.testAllConnections() : backendUnavailable('testAllConnections')),
   fetchMetricsOverview: (payload) => (backend ? backend.fetchMetricsOverview(payload) : backendUnavailable('fetchMetricsOverview')),
@@ -107,7 +116,7 @@ const schedulerApi = {
 
 contextBridge.exposeInMainWorld('schedulerApi', schedulerApi);
 contextBridge.exposeInMainWorld('frameMakerApi', frameMakerBridge);
-contextBridge.exposeInMainWorld('omletteRuntime', {
+contextBridge.exposeInMainWorld('omeletteRuntime', {
   preloadOk: Boolean(backend),
   preloadError,
   frameMakerDefaults: getFrameMakerDefaults()

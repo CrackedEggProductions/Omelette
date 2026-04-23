@@ -4,7 +4,7 @@
     module.exports = api;
   }
   if (root) {
-    root.OmletteArchiveController = api;
+    root.OmeletteArchiveController = api;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function createArchiveControllerApi() {
   function createArchiveController(dependencies) {

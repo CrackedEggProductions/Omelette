@@ -150,7 +150,7 @@ test('archive controller applyEnabled updates state, refreshes archive info, and
           enabled: true,
           profile: 'advanced',
           mode: 'copy',
-          directory: 'C:\\Users\\roche\\AppData\\Roaming\\Omlette\\Archive',
+          directory: 'C:\\Users\\roche\\AppData\\Roaming\\Omelette\\Archive',
           fileCount: 3,
           totalBytes: 1024
         })

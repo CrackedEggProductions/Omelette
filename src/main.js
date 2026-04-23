@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, Tray } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { buildArchiveRuntimeSettings } = require('./shared/archive-settings');
@@ -7,7 +7,36 @@ const FrameMakerSettings = require('../modules/frame-maker/frame-maker');
 
 let mainWindow = null;
 let devLogWindow = null;
+let replyManagerWindow = null;
+let tray = null;
 const devLogBuffer = [];
+const DEV_LOG_WINDOW_ENABLED = false;
+
+function resolveAppIconPath() {
+  const candidates = app.isPackaged
+    ? [
+        path.join(process.resourcesPath, 'build', 'icon.ico'),
+        path.join(__dirname, '..', 'build', 'icon.ico')
+      ]
+    : [
+        path.join(__dirname, '..', 'build', 'icon.ico')
+      ];
+  return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
+}
+
+function resolveTrayIconPath() {
+  const candidates = app.isPackaged
+    ? [
+        path.join(process.resourcesPath, 'build', 'tray-icon.ico'),
+        path.join(__dirname, '..', 'build', 'tray-icon.ico'),
+        resolveAppIconPath()
+      ]
+    : [
+        path.join(__dirname, '..', 'build', 'tray-icon.ico'),
+        resolveAppIconPath()
+      ];
+  return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
+}
 
 function formatLogEntry(level, args) {
   const rendered = args.map((value) => {
@@ -38,6 +67,16 @@ function appendDevLog(level, ...args) {
   }
 }
 
+function showMainWindow() {
+  const window = mainWindow || createWindow();
+  window.show();
+  if (window.isMinimized()) {
+    window.restore();
+  }
+  window.focus();
+  return window;
+}
+
 function installDevLogMirrors() {
   const originalLog = console.log.bind(console);
   const originalError = console.error.bind(console);
@@ -60,7 +99,8 @@ function createDevLogWindow() {
   devLogWindow = new BrowserWindow({
     width: 860,
     height: 520,
-    title: 'Omlette Dev Log',
+    title: 'Omelette Dev Log',
+    icon: resolveAppIconPath(),
     webPreferences: {
       sandbox: false,
       contextIsolation: true,
@@ -73,7 +113,7 @@ function createDevLogWindow() {
   <html lang="en">
     <head>
       <meta charset="UTF-8" />
-      <title>Omlette Dev Log</title>
+      <title>Omelette Dev Log</title>
       <style>
         body { margin: 0; font: 12px/1.45 Consolas, "Courier New", monospace; background: #111827; color: #e5e7eb; }
         header { padding: 10px 14px; border-bottom: 1px solid #374151; background: #0f172a; position: sticky; top: 0; }
@@ -81,7 +121,7 @@ function createDevLogWindow() {
       </style>
     </head>
     <body>
-      <header>Omlette Dev Log</header>
+      <header>Omelette Dev Log</header>
       <pre id="log"></pre>
       <script>
         const log = document.getElementById('log');
@@ -100,7 +140,7 @@ function createDevLogWindow() {
 }
 
 async function logBootstrap() {
-  console.log('Omlette bootstrap starting...');
+  console.log('Omelette bootstrap starting...');
   try {
     const [rendererState, frameState, commentState] = await Promise.all([
       stateStore.loadRendererState(),
@@ -125,24 +165,98 @@ async function logBootstrap() {
     }
     console.log('Frame Maker palettes sample:', frameState.palettes);
     console.log('Comment generator schema sample:', commentState.fields || commentState);
-    if (process.env.OMLETTE_DISABLE_ONBOARDING !== '0') {
-      console.log('Meta onboarding is temporarily disabled (OMLETTE_DISABLE_ONBOARDING !== 0).');
-    }
-    console.log('Omlette scaffold ready for onboarding, frame maker, and comment generator wiring.');
+    console.log('Omelette ready for Meta onboarding, frame maker, and comment generator wiring.');
   } catch (error) {
     console.error('Failed to log bootstrap state:', error);
   }
 }
 
+function buildApplicationMenu() {
+  const template = [];
+  if (process.platform === 'darwin') {
+    template.push({
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' }
+      ]
+    });
+  }
+  template.push(
+    {
+      label: 'File',
+      submenu: [
+        {
+          label: 'Open Omelette',
+          click: () => {
+            showMainWindow();
+          }
+        },
+        { type: 'separator' },
+        process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' }
+      ]
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' }
+      ]
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' }
+      ]
+    },
+    {
+      label: 'Window',
+      submenu: process.platform === 'darwin'
+        ? [
+            { role: 'minimize' },
+            { role: 'zoom' },
+            { type: 'separator' },
+            { role: 'front' }
+          ]
+        : [
+            { role: 'minimize' },
+            { role: 'close' }
+          ]
+    }
+  );
+  return Menu.buildFromTemplate(template);
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 760,
+    width: 1460,
+    height: 820,
+    icon: resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, '../preload.js'),
       sandbox: false,
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      devTools: false
     }
   });
 
@@ -157,6 +271,63 @@ function createWindow() {
   });
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
   return mainWindow;
+}
+
+function createTray() {
+  if (tray) {
+    return tray;
+  }
+  try {
+    tray = new Tray(resolveTrayIconPath());
+    tray.setToolTip('Omelette');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      {
+        label: 'Open Omelette',
+        click: () => {
+          showMainWindow();
+        }
+      },
+      {
+        label: 'Quit',
+        click: () => {
+          app.quit();
+        }
+      }
+    ]));
+    tray.on('click', () => {
+      showMainWindow();
+    });
+  } catch (error) {
+    console.warn('Tray icon could not be created:', error?.message || String(error));
+    tray = null;
+  }
+  return tray;
+}
+
+function createReplyManagerWindow() {
+  if (replyManagerWindow && !replyManagerWindow.isDestroyed()) {
+    replyManagerWindow.show();
+    replyManagerWindow.focus();
+    return replyManagerWindow;
+  }
+  replyManagerWindow = new BrowserWindow({
+    width: 1180,
+    height: 760,
+    title: 'Omelette Reply Manager',
+    icon: resolveAppIconPath(),
+    webPreferences: {
+      preload: path.join(__dirname, '../preload.js'),
+      sandbox: false,
+      contextIsolation: true,
+      nodeIntegration: false,
+      devTools: false
+    }
+  });
+  replyManagerWindow.loadFile(path.join(__dirname, 'reply-manager.html'));
+  replyManagerWindow.on('closed', () => {
+    replyManagerWindow = null;
+  });
+  return replyManagerWindow;
 }
 
 function getBasicArchiveDirectory() {
@@ -391,6 +562,17 @@ ipcMain.handle('media:pick', async (_event, options = {}) => {
   };
 });
 
+ipcMain.handle('media:archive', async (_event, filePaths = [], archiveOptions = {}) => {
+  const paths = Array.isArray(filePaths) ? filePaths : [filePaths];
+  const archived = await archiveSelectedFiles(paths.filter(Boolean), archiveOptions);
+  return {
+    canceled: false,
+    path: archived.paths[0] || '',
+    paths: archived.paths,
+    archiveInfo: archived.info
+  };
+});
+
 ipcMain.handle('archive:select-directory', (event, currentDirectory = '') => {
   try {
     const parentWindow = BrowserWindow.fromWebContents(event.sender) || undefined;
@@ -413,6 +595,10 @@ ipcMain.handle('archive:select-directory', (event, currentDirectory = '') => {
 
 ipcMain.handle('archive:get-info', async (_event, archiveOptions = {}) => getArchiveInfo(archiveOptions));
 ipcMain.handle('archive:clear', async (_event, archiveOptions = {}) => clearArchive(archiveOptions));
+ipcMain.handle('reply-manager:open-window', () => {
+  createReplyManagerWindow();
+  return { ok: true };
+});
 ipcMain.handle('frame:import-graphics', async (event, type = 'background') => {
   const parentWindow = BrowserWindow.fromWebContents(event.sender) || undefined;
   const result = await dialog.showOpenDialog(parentWindow, {
@@ -444,15 +630,23 @@ process.on('unhandledRejection', (reason) => {
 });
 
 app.whenReady().then(async () => {
-  createDevLogWindow();
+  Menu.setApplicationMenu(buildApplicationMenu());
+  if (DEV_LOG_WINDOW_ENABLED) {
+    createDevLogWindow();
+  }
   await logBootstrap();
+  createTray();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createDevLogWindow();
+      if (DEV_LOG_WINDOW_ENABLED) {
+        createDevLogWindow();
+      }
       createWindow();
     }
   });
+}).catch((error) => {
+  appendDevLog('error', 'Startup failed', error?.stack || error?.message || String(error));
 });
 
 app.on('window-all-closed', () => {

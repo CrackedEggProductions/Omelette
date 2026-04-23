@@ -1,10 +1,10 @@
-# Omlette
+# Omelette
 
-Omlette is Cracked Egg Productions' local-first scheduling app. The scheduler, Frame Maker, Comment Generator, archive handling, metrics view, and local persistence are already in the repo; the project is no longer in scaffold-stage.
+Omelette is Cracked Egg Productions' local-first scheduling app. The scheduler, Frame Maker, Comment Generator, archive handling, metrics view, and local persistence are already in the repo; the project is no longer in scaffold-stage.
 
 ## Current Status
 
-- Omlette is in a tuning and hardening phase.
+- Omelette is in a tuning and hardening phase.
 - Meta onboarding and token rollout still exist in the codebase, but they are intentionally deferred until the local app is stable.
 - The main implementation pressure is now reliability, workflow polish, and clearer boundaries between renderer, preload, and backend code.
 

@@ -1,8 +1,8 @@
-# Omlette Current State
+# Omelette Current State
 
 ## Summary
 
-Omlette is a working Electron app with a scheduler, queue/editor flows, Frame Maker tooling, Comment Generator tooling, archive handling, local persistence, and partial onboarding infrastructure already in place.
+Omelette is a working Electron app with a scheduler, queue/editor flows, Frame Maker tooling, Comment Generator tooling, archive handling, local persistence, and partial onboarding infrastructure already in place.
 
 The practical question is no longer "can these modules exist?"
 The practical question is "how stable, testable, and maintainable are the flows that already exist?"
@@ -17,7 +17,7 @@ Deferred until last: Meta token onboarding completion and rollout.
 
 - Frame Maker defaults and pattern metadata now have a shared contract source
 - preload exposes that shared frame metadata to the renderer
-- basic Archive mode now targets Omlette's app-data folder instead of polluting the repo
+- basic Archive mode now targets Omelette's app-data folder instead of polluting the repo
 - repo ignores `Archive/` if an older local Archive folder still exists beside the code
 - the state-store supports isolated config paths for tests
 - verification now includes:
@@ -83,8 +83,8 @@ Deferred until last: Meta token onboarding completion and rollout.
 
 ## Notes For Resuming
 
-Use these notes first when resuming Omlette work:
+Use these notes first when resuming Omelette work:
 
-- `C:\jane\Omlette\PLAN.md`
-- `C:\jane\Omlette\docs\current-state.md`
-- `C:\jane\Omlette\docs\milestones.md`
+- `J:\Jane\Omelette\PLAN.md`
+- `J:\Jane\Omelette\docs\current-state.md`
+- `J:\Jane\Omelette\docs\milestones.md`

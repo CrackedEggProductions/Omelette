@@ -55,3 +55,13 @@ test('comment generator resequences default bucket and entry names after removal
   assert.equal(snapshot[0].name, 'Bucket 1');
   assert.equal(snapshot[0].entries[0].label, 'Entry 1');
 });
+
+test('comment generator separates included buckets with a blank line', () => {
+  const generator = new CommentGenerator();
+  const intro = generator.addBucket('Intro', { alwaysInclude: true });
+  const callToAction = generator.addBucket('CTA', { alwaysInclude: true });
+  generator.addEntry(intro.id, { text: 'Fresh batch out now' });
+  generator.addEntry(callToAction.id, { text: 'Drop a comment to claim yours' });
+
+  assert.equal(generator.randomComment(), 'Fresh batch out now\r\n\r\nDrop a comment to claim yours');
+});

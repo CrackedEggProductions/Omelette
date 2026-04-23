@@ -195,7 +195,7 @@ test('archive ui renders archive panel summary from current state', () => {
   assert.equal(elements.archiveEnableButton.textContent, 'Enabled');
   assert.equal(elements.archiveDisableButton.textContent, 'Disable');
   assert.equal(elements.archiveClearButton.disabled, false);
-  assert.equal(elements.archiveDirectory.textContent, 'Archive folder: C:\\Archive');
+  assert.equal(elements.archiveDirectory.textContent, 'Archive enabled');
   assert.equal(elements.archiveFileCount.textContent, '3 files');
   assert.equal(elements.archiveSize.textContent, '1.5 KB');
 });

@@ -54,7 +54,7 @@ class CommentGenerator {
 
   randomComment() {
     const segments = this.buckets.map((bucket) => this.randomEntryFromBucket(bucket)).filter(Boolean);
-    return segments.join('\n');
+    return segments.join('\r\n\r\n');
   }
 
   randomEntryFromBucket(bucket) {

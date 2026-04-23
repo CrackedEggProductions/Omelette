@@ -3,21 +3,15 @@ const assert = require('node:assert/strict');
 
 const OnboardingManager = require('../modules/onboarding/token-manager');
 
-test('onboarding manager creates Auntie\'s Test Page when no page is stored', async () => {
+test('onboarding manager reports missing token/page before live onboarding', async () => {
   const manager = new OnboardingManager();
-  let persistedPages = null;
 
-  manager.getStoredPages = async () => [];
-  manager.persistPages = async (pages) => {
-    persistedPages = pages;
-  };
+  manager.getConfig = async () => ({});
 
-  const pages = await manager.ensureLocalTestPage();
+  const result = await manager.testConnection();
 
-  assert.equal(pages.length, 1);
-  assert.equal(pages[0].id, 'aunties-test-page-1');
-  assert.equal(pages[0].name, "Auntie's Test Page");
-  assert.equal(persistedPages[0].id, 'aunties-test-page-1');
+  assert.equal(result.ok, false);
+  assert.match(result.message, /Run the onboarding wizard first/);
 });
 
 test('onboarding manager persists only the selected pages', async () => {
@@ -41,6 +35,129 @@ test('onboarding manager persists only the selected pages', async () => {
   assert.equal(result.pages[0].id, 'page-2');
   assert.equal(persistedPages[0].id, 'page-2');
   assert.equal(persistedDefaultPageId, 'page-2');
+});
+
+test('onboarding manager redeems hosted handoff without app secret in desktop app', async () => {
+  const manager = new OnboardingManager();
+  const oauth = require('../modules/onboarding/oauth-client');
+  const originalBuildAuthUrl = oauth.buildAuthUrl;
+  const originalOpenBrowser = oauth.openBrowser;
+  const originalStartRedirectListener = oauth.startRedirectListener;
+  const originalRedeemHostedHandoff = oauth.redeemHostedHandoff;
+
+  const persisted = {};
+  let listenerRedirect = '';
+  let openedUrl = '';
+  manager.getConfig = async () => ({
+    ...persisted,
+    appId: 'app-id',
+    redirectUri: 'https://omelette-auth.example.com/omelette/auth/callback'
+  });
+  manager.persistConfig = async (patch) => {
+    Object.assign(persisted, patch);
+    return { ...persisted };
+  };
+  manager.persistPages = async (pages, defaultPageId) => {
+    persisted.pages = pages;
+    persisted.pageId = defaultPageId;
+    return { ...persisted };
+  };
+
+  oauth.buildAuthUrl = (payload) => {
+    assert.equal(payload.redirectUri, 'https://omelette-auth.example.com/omelette/auth/callback');
+    return originalBuildAuthUrl(payload);
+  };
+  oauth.openBrowser = (url) => {
+    openedUrl = url;
+  };
+  oauth.startRedirectListener = ({ redirectUri }) => {
+    listenerRedirect = redirectUri;
+    return {
+      waitForCallback: async () => ({
+        state: persisted.pendingOAuthState,
+        handoff: 'handoff-1'
+      }),
+      close: async () => {}
+    };
+  };
+  oauth.redeemHostedHandoff = async ({ redirectUri, handoff, state }) => {
+    assert.equal(redirectUri, 'https://omelette-auth.example.com/omelette/auth/callback');
+    assert.equal(handoff, 'handoff-1');
+    assert.equal(state, persisted.pendingOAuthState);
+    return {
+      longLivedUserAccessToken: 'user-token',
+      pages: [{ id: 'page-1', name: 'Page One', access_token: 'page-token' }],
+      grantedScopes: ['pages_manage_posts', 'business_management'],
+      defaultPageId: 'page-1'
+    };
+  };
+
+  try {
+    const result = await manager.startWizard({});
+    assert.equal(result.ok, true);
+    assert.match(openedUrl, /facebook\.com/);
+    assert.equal(listenerRedirect, oauth.DEFAULT_LOCAL_HANDOFF_URI);
+    assert.equal(persisted.pageId, 'page-1');
+    assert.equal(persisted.pages[0].access_token, 'page-token');
+  } finally {
+    oauth.buildAuthUrl = originalBuildAuthUrl;
+    oauth.openBrowser = originalOpenBrowser;
+    oauth.startRedirectListener = originalStartRedirectListener;
+    oauth.redeemHostedHandoff = originalRedeemHostedHandoff;
+  }
+});
+
+test('onboarding manager fetches hosted app config when local app id is absent', async () => {
+  const manager = new OnboardingManager();
+  const oauth = require('../modules/onboarding/oauth-client');
+  const originalFetchHostedConfig = oauth.fetchHostedConfig;
+  const persisted = {};
+  manager.getConfig = async () => ({ ...persisted });
+  manager.persistConfig = async (patch) => {
+    Object.assign(persisted, patch);
+    return { ...persisted };
+  };
+
+  oauth.fetchHostedConfig = async () => ({
+    appId: 'hosted-app-id',
+    redirectUri: 'https://omelette-auth.example.com/omelette/auth/callback',
+    scopes: ['pages_show_list', 'business_management']
+  });
+
+  try {
+    const config = await manager.ensureHostedAppConfig();
+    assert.equal(config.appId, 'hosted-app-id');
+    assert.equal(config.redirectUri, 'https://omelette-auth.example.com/omelette/auth/callback');
+    assert.deepEqual(config.scopes, ['pages_show_list', 'business_management']);
+  } finally {
+    oauth.fetchHostedConfig = originalFetchHostedConfig;
+  }
+});
+
+test('onboarding manager backfills hosted redirect when stale app id exists', async () => {
+  const manager = new OnboardingManager();
+  const oauth = require('../modules/onboarding/oauth-client');
+  const originalFetchHostedConfig = oauth.fetchHostedConfig;
+  const persisted = { appId: 'stale-app-id', redirectUri: '' };
+  manager.getConfig = async () => ({ ...persisted });
+  manager.persistConfig = async (patch) => {
+    Object.assign(persisted, patch);
+    return { ...persisted };
+  };
+
+  oauth.fetchHostedConfig = async () => ({
+    appId: 'hosted-app-id',
+    redirectUri: 'https://omelette-auth.example.com/omelette/auth/callback',
+    scopes: ['pages_show_list', 'business_management']
+  });
+
+  try {
+    const config = await manager.ensureHostedAppConfig();
+    assert.equal(config.appId, 'hosted-app-id');
+    assert.equal(config.redirectUri, 'https://omelette-auth.example.com/omelette/auth/callback');
+  } finally {
+    oauth.fetchHostedConfig = originalFetchHostedConfig;
+  }
 });
 
 test('onboarding manager falls back to stored pages when live page fetch fails', async () => {

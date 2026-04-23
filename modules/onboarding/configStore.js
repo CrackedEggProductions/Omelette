@@ -7,19 +7,19 @@ try {
   ({ safeStorage } = require('electron'));
 } catch {}
 
-function resolveOmletteDataDir() {
+function resolveOmeletteDataDir() {
   if (process.platform === 'win32' && process.env.APPDATA) {
-    return path.join(process.env.APPDATA, 'Omlette');
+    return path.join(process.env.APPDATA, 'Omelette');
   }
   if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'Omlette');
+    return path.join(os.homedir(), 'Library', 'Application Support', 'Omelette');
   }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'Omlette');
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'Omelette');
 }
 
-const CONFIG_DIR = path.join(resolveOmletteDataDir(), 'config');
-const CONFIG_FILE = path.join(CONFIG_DIR, 'omlette-config.json');
-const SECURE_SENTINEL = '__omlette_secure_v1__';
+const CONFIG_DIR = path.join(resolveOmeletteDataDir(), 'config');
+const CONFIG_FILE = path.join(CONFIG_DIR, 'omelette-config.json');
+const SECURE_SENTINEL = '__omelette_secure_v1__';
 
 function canUseSafeStorage() {
   try {
