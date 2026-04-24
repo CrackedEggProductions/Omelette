@@ -1,16 +1,95 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, Tray } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, Tray, shell } = require('electron');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { buildArchiveRuntimeSettings } = require('./shared/archive-settings');
 const stateStore = require('./backend/state-store');
-const FrameMakerSettings = require('../modules/frame-maker/frame-maker');
+const BackendService = require('./backend/service');
+const frameContract = require('../modules/frame-maker/frame-contract');
 
 let mainWindow = null;
 let devLogWindow = null;
 let replyManagerWindow = null;
+let helpWindow = null;
 let tray = null;
+let backendService = null;
 const devLogBuffer = [];
 const DEV_LOG_WINDOW_ENABLED = false;
+const HELP_PAGES = {
+  home: { file: 'index.html', title: 'Omelette Help' },
+  gettingStarted: { file: 'getting-started.html', title: 'Omelette Help | Getting Started' },
+  troubleshooting: { file: 'troubleshooting.html', title: 'Omelette Help | Troubleshooting' },
+  privacy: { file: 'privacy-and-data.html', title: 'Omelette Help | Privacy and Data' },
+  releaseNotes: { file: 'release-notes.html', title: 'Omelette Help | Release Notes' }
+};
+
+const BACKEND_METHODS = Object.freeze({
+  loadState: (backend) => backend.loadState(),
+  saveState: (backend, state) => backend.saveState(state),
+  exportBackup: (backend) => backend.exportBackup(),
+  importBackup: (backend, backupPath) => backend.importBackup(backupPath),
+  runPublisherNow: (backend) => backend.runPublisherNow(),
+  publishQueueItemNow: (backend, queueItemId) => backend.publishQueueItemNow(queueItemId),
+  getCommentsState: (backend) => backend.getCommentsState(),
+  refreshCommentsNow: (backend) => backend.refreshCommentsNow(),
+  saveCommentsSettings: (backend, settings) => backend.saveCommentsSettings(settings),
+  sendCommentReply: (backend, commentId, message) => backend.sendCommentReply(commentId, message),
+  updateCommentStatus: (backend, commentId, status) => backend.updateCommentStatus(commentId, status),
+  dismissAllOpenComments: (backend) => backend.dismissAllOpenComments(),
+  moderateComment: (backend, commentId, action, options) => backend.moderateComment(commentId, action, options),
+  testConnection: (backend) => backend.testConnection(),
+  testAllConnections: (backend) => backend.testAllConnections(),
+  fetchMetricsOverview: (backend, payload) => backend.fetchMetricsOverview(payload),
+  previewFrame: (backend, payload) => backend.previewFrame(payload),
+  processFrame: (backend, payload) => backend.processFrame(payload),
+  generateComment: (backend, payload) => backend.generateComment(payload),
+  'onboarding.configure': (backend, payload) => backend.configureOnboarding(payload),
+  'onboarding.startWizard': (backend, payload) => backend.startOnboardingWizard(payload),
+  'onboarding.fetchPages': (backend) => backend.fetchPageList(),
+  'onboarding.saveSelection': (backend, payload) => backend.saveOnboardingPageSelection(payload),
+  'onboarding.getConfig': (backend) => backend.getOnboardingConfig(),
+  'onboarding.getDiagnostics': (backend) => backend.getOnboardingDiagnostics(),
+  'frameMaker.getConfig': (backend) => backend.getFrameConfig(),
+  'frameMaker.getPatterns': (backend) => backend.getFramePatterns(),
+  'frameMaker.getPalettes': (backend) => backend.getFramePalettes(),
+  'frameMaker.getGraphics': (backend, type) => backend.getFrameGraphics(type),
+  'frameMaker.getProfiles': (backend) => backend.getFrameProfiles(),
+  'frameMaker.addPalette': (backend, name, colors) => backend.addFramePalette(name, colors),
+  'frameMaker.lockPalette': (backend, name) => backend.lockFramePalette(name),
+  'frameMaker.addPattern': (backend, name, description) => backend.addFramePattern(name, description),
+  'frameMaker.lockPattern': (backend, name) => backend.lockFramePattern(name),
+  'frameMaker.setSelectedPalette': (backend, name) => backend.setSelectedFramePalette(name),
+  'frameMaker.setSelectedPattern': (backend, name) => backend.setSelectedFramePattern(name),
+  'frameMaker.setSelectedGraphic': (backend, type, id) => backend.setSelectedFrameGraphic(type, id),
+  'frameMaker.setBuilderMode': (backend, mode) => backend.setFrameBuilderMode(mode),
+  'frameMaker.setWorkingSettings': (backend, settings) => backend.setFrameWorkingSettings(settings),
+  'frameMaker.saveProfile': (backend, name, settings) => backend.saveFrameProfile(name, settings),
+  'frameMaker.setSelectedProfile': (backend, id) => backend.setSelectedFrameProfile(id),
+  'frameMaker.lockProfile': (backend, id) => backend.lockFrameProfile(id),
+  'commentGenerator.getFields': (backend) => backend.getCommentFields(),
+  'commentGenerator.addField': (backend, name, entries) => backend.addCommentField(name, entries),
+  'commentGenerator.updateField': (backend, fieldId, updates) => backend.updateCommentField(fieldId, updates),
+  'commentGenerator.removeField': (backend, fieldId) => backend.removeCommentField(fieldId),
+  'commentGenerator.addEntry': (backend, fieldId, entry) => backend.addCommentEntry(fieldId, entry),
+  'commentGenerator.updateEntry': (backend, fieldId, entryId, updates) => backend.updateCommentEntry(fieldId, entryId, updates),
+  'commentGenerator.removeEntry': (backend, fieldId, entryId) => backend.removeCommentEntry(fieldId, entryId)
+});
+
+function getBackendService() {
+  if (!backendService) {
+    backendService = new BackendService();
+  }
+  return backendService;
+}
+
+function getFrameMakerDefaults() {
+  return {
+    aliases: { ...frameContract.LEGACY_PATTERN_ALIASES },
+    families: frameContract.defaultPatternFamilies(),
+    patterns: frameContract.defaultPatterns(),
+    workingSettings: frameContract.defaultWorkingSettings()
+  };
+}
 
 function resolveAppIconPath() {
   const candidates = app.isPackaged
@@ -67,6 +146,55 @@ function appendDevLog(level, ...args) {
   }
 }
 
+function isSafeExternalUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedLocalNavigation(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'file:') {
+      return false;
+    }
+    const targetPath = decodeURIComponent(parsed.pathname);
+    const normalizedTarget = process.platform === 'win32' && targetPath.startsWith('/')
+      ? targetPath.slice(1)
+      : targetPath;
+    return isSameOrChildPath(normalizedTarget, app.getAppPath());
+  } catch {
+    return false;
+  }
+}
+
+function openExternalSafe(url) {
+  if (!isSafeExternalUrl(url)) {
+    return Promise.resolve(false);
+  }
+  return shell.openExternal(url).then(() => true).catch(() => false);
+}
+
+function hardenWindowNavigation(browserWindow) {
+  browserWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openExternalSafe(url).catch(() => {});
+    return { action: 'deny' };
+  });
+  browserWindow.webContents.on('will-navigate', (event, url) => {
+    if (isAllowedLocalNavigation(url)) {
+      return;
+    }
+    event.preventDefault();
+    openExternalSafe(url).catch(() => {});
+  });
+  browserWindow.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false);
+  });
+}
+
 function showMainWindow() {
   const window = mainWindow || createWindow();
   window.show();
@@ -102,11 +230,12 @@ function createDevLogWindow() {
     title: 'Omelette Dev Log',
     icon: resolveAppIconPath(),
     webPreferences: {
-      sandbox: false,
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false
     }
   });
+  hardenWindowNavigation(devLogWindow);
 
   const initialLog = devLogBuffer.join('\n');
   const html = `<!DOCTYPE html>
@@ -169,6 +298,46 @@ async function logBootstrap() {
   } catch (error) {
     console.error('Failed to log bootstrap state:', error);
   }
+}
+
+function resolveHelpDocPath(fileName) {
+  return path.join(app.getAppPath(), 'docs', fileName);
+}
+
+function createHelpWindow(page = HELP_PAGES.home) {
+  const targetPage = page || HELP_PAGES.home;
+  if (helpWindow && !helpWindow.isDestroyed()) {
+    helpWindow.setTitle(targetPage.title);
+    helpWindow.loadFile(resolveHelpDocPath(targetPage.file)).catch((error) => {
+      dialog.showErrorBox('Help could not open', error?.message || String(error));
+    });
+    helpWindow.show();
+    helpWindow.focus();
+    return helpWindow;
+  }
+
+  helpWindow = new BrowserWindow({
+    width: 1080,
+    height: 820,
+    minWidth: 860,
+    minHeight: 640,
+    title: targetPage.title,
+    icon: resolveAppIconPath(),
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      devTools: false
+    }
+  });
+  hardenWindowNavigation(helpWindow);
+  helpWindow.loadFile(resolveHelpDocPath(targetPage.file)).catch((error) => {
+    dialog.showErrorBox('Help could not open', error?.message || String(error));
+  });
+  helpWindow.on('closed', () => {
+    helpWindow = null;
+  });
+  return helpWindow;
 }
 
 function buildApplicationMenu() {
@@ -241,6 +410,48 @@ function buildApplicationMenu() {
             { role: 'minimize' },
             { role: 'close' }
           ]
+    },
+    {
+      label: 'Help',
+      submenu: [
+        {
+          label: 'Help Home',
+          click: () => {
+            createHelpWindow(HELP_PAGES.home);
+          }
+        },
+        {
+          label: 'Getting Started',
+          click: () => {
+            createHelpWindow(HELP_PAGES.gettingStarted);
+          }
+        },
+        {
+          label: 'Troubleshooting',
+          click: () => {
+            createHelpWindow(HELP_PAGES.troubleshooting);
+          }
+        },
+        {
+          label: 'Privacy and Data',
+          click: () => {
+            createHelpWindow(HELP_PAGES.privacy);
+          }
+        },
+        {
+          label: 'Release Notes',
+          click: () => {
+            createHelpWindow(HELP_PAGES.releaseNotes);
+          }
+        },
+        { type: 'separator' },
+        {
+          label: 'Project Website',
+          click: () => {
+            openExternalSafe('https://github.com/EbonRose42/Omlette').catch(() => {});
+          }
+        }
+      ]
     }
   );
   return Menu.buildFromTemplate(template);
@@ -253,12 +464,13 @@ function createWindow() {
     icon: resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, '../preload.js'),
-      sandbox: false,
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
       devTools: false
     }
   });
+  hardenWindowNavigation(mainWindow);
 
   mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
     appendDevLog('renderer', `${message} (${sourceId || 'renderer'}:${line || 0}, level ${level})`);
@@ -317,12 +529,13 @@ function createReplyManagerWindow() {
     icon: resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, '../preload.js'),
-      sandbox: false,
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
       devTools: false
     }
   });
+  hardenWindowNavigation(replyManagerWindow);
   replyManagerWindow.loadFile(path.join(__dirname, 'reply-manager.html'));
   replyManagerWindow.on('closed', () => {
     replyManagerWindow = null;
@@ -332,6 +545,66 @@ function createReplyManagerWindow() {
 
 function getBasicArchiveDirectory() {
   return path.join(app.getPath('userData'), 'Archive');
+}
+
+function normalizePathForComparison(targetPath) {
+  const resolved = path.resolve(String(targetPath || ''));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isSamePath(left, right) {
+  return normalizePathForComparison(left) === normalizePathForComparison(right);
+}
+
+function isSameOrChildPath(candidate, parent) {
+  const normalizedCandidate = normalizePathForComparison(candidate);
+  const normalizedParent = normalizePathForComparison(parent);
+  if (normalizedCandidate === normalizedParent) {
+    return true;
+  }
+  const separator = process.platform === 'win32' ? '\\' : path.sep;
+  return normalizedCandidate.startsWith(`${normalizedParent}${separator}`);
+}
+
+function isSupportedMediaPath(filePath) {
+  return /\.(png|jpe?g|gif|webp|bmp|tiff?|mp4|mov|m4v|avi)$/i.test(filePath || '');
+}
+
+function blockedArchiveDirectories() {
+  const candidates = [
+    app.getAppPath(),
+    process.resourcesPath,
+    process.env.WINDIR,
+    process.env.SystemRoot,
+    process.env.ProgramFiles,
+    process.env['ProgramFiles(x86)']
+  ].filter(Boolean);
+  return [...new Set(candidates.map((candidate) => path.resolve(candidate)))];
+}
+
+function validateArchiveDirectory(directoryPath, operationName = 'archive operation') {
+  const resolved = path.resolve(String(directoryPath || '').trim());
+  if (!resolved) {
+    throw new Error(`Choose an Archive folder before running ${operationName}.`);
+  }
+  const parsed = path.parse(resolved);
+  if (isSamePath(resolved, parsed.root)) {
+    throw new Error('The Archive folder cannot be a drive or filesystem root.');
+  }
+  const homeDirectory = os.homedir();
+  if (homeDirectory && isSamePath(resolved, homeDirectory)) {
+    throw new Error('The Archive folder cannot be your home folder.');
+  }
+  const appDataPath = app.getPath('appData');
+  const userDataPath = app.getPath('userData');
+  if (appDataPath && userDataPath && isSameOrChildPath(resolved, appDataPath) && !isSameOrChildPath(resolved, userDataPath)) {
+    throw new Error('The Archive folder cannot be another application data folder.');
+  }
+  const blocked = blockedArchiveDirectories().find((blockedDirectory) => isSameOrChildPath(resolved, blockedDirectory));
+  if (blocked) {
+    throw new Error('The Archive folder cannot be inside an application or system folder.');
+  }
+  return resolved;
 }
 
 function getArchiveDialogStartPath(currentDirectory = '') {
@@ -381,7 +654,11 @@ async function ensureDirectory(directoryPath) {
 }
 
 function normalizeArchiveOptions(archiveOptions = {}) {
-  return buildArchiveRuntimeSettings(archiveOptions, getBasicArchiveDirectory());
+  const normalized = buildArchiveRuntimeSettings(archiveOptions, getBasicArchiveDirectory());
+  return {
+    ...normalized,
+    directory: validateArchiveDirectory(normalized.directory)
+  };
 }
 
 function buildArchiveFileName(sourcePath) {
@@ -414,6 +691,9 @@ async function archiveSelectedFiles(filePaths, archiveOptions = {}) {
       continue;
     }
     const absoluteSource = path.resolve(sourcePath);
+    if (!isSupportedMediaPath(absoluteSource)) {
+      throw new Error(`Unsupported media file type: ${path.basename(absoluteSource)}`);
+    }
     if (path.resolve(path.dirname(absoluteSource)) === path.resolve(directory)) {
       processedPaths.push(absoluteSource);
       continue;
@@ -595,6 +875,17 @@ ipcMain.handle('archive:select-directory', (event, currentDirectory = '') => {
 
 ipcMain.handle('archive:get-info', async (_event, archiveOptions = {}) => getArchiveInfo(archiveOptions));
 ipcMain.handle('archive:clear', async (_event, archiveOptions = {}) => clearArchive(archiveOptions));
+ipcMain.on('runtime:get-frame-maker-defaults', (event) => {
+  event.returnValue = getFrameMakerDefaults();
+});
+ipcMain.handle('backend:invoke', async (_event, methodName, args = []) => {
+  const handler = BACKEND_METHODS[String(methodName || '')];
+  if (!handler) {
+    throw new Error(`Unsupported backend method: ${methodName || '(empty)'}`);
+  }
+  const safeArgs = Array.isArray(args) ? args : [];
+  return handler(getBackendService(), ...safeArgs);
+});
 ipcMain.handle('reply-manager:open-window', () => {
   createReplyManagerWindow();
   return { ok: true };
@@ -613,11 +904,7 @@ ipcMain.handle('frame:import-graphics', async (event, type = 'background') => {
     return { canceled: true, assets: [] };
   }
   const copiedAssets = await importFrameGraphics(type, result.filePaths);
-  const frameMaker = new FrameMakerSettings();
-  const existingState = await stateStore.loadFrameMakerState();
-  frameMaker.hydrate(existingState);
-  const assets = copiedAssets.map((asset) => frameMaker.importGraphic(type, asset));
-  await stateStore.saveFrameMakerState(frameMaker.snapshot());
+  const assets = await getBackendService().importFrameGraphics(type, copiedAssets);
   return { canceled: false, assets };
 });
 

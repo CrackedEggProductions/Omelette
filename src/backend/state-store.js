@@ -54,6 +54,26 @@ function createDefaultRenderer() {
   };
 }
 
+function sanitizeRendererSettings(settings = {}) {
+  return {
+    ...settings,
+    systemUserToken: '',
+    appSecret: '',
+    pageToken: '',
+    userAccessToken: '',
+    longLivedUserAccessToken: '',
+    pendingOAuthState: '',
+    pages: Array.isArray(settings.pages)
+      ? settings.pages.map((page) => ({
+          id: String(page?.id || '').trim(),
+          name: String(page?.name || '').trim() || 'Untitled Page',
+          isEnabled: page?.isEnabled !== false,
+          source: String(page?.source || '').trim()
+        })).filter((page) => page.id)
+      : []
+  };
+}
+
 function createDefaultFrameState() {
   return {
     palettes: [],
@@ -108,7 +128,7 @@ async function writeStateFile(payload) {
 
 function normalizeFullState(candidate) {
   const normalizedArchive = normalizeArchiveSettings(candidate?.renderer?.settings?.archive || {});
-  return {
+  const normalized = {
     renderer: candidate?.renderer && typeof candidate.renderer === 'object'
       ? {
           ...createDefaultRenderer(),
@@ -151,6 +171,8 @@ function normalizeFullState(candidate) {
         }
       : createDefaultCommentState()
   };
+  normalized.renderer.settings = sanitizeRendererSettings(normalized.renderer.settings);
+  return normalized;
 }
 
 function enqueueWrite(task) {

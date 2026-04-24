@@ -1,6 +1,16 @@
-const path = require('path');
 const { contextBridge, ipcRenderer } = require('electron');
-const frameContract = require(path.join(__dirname, 'modules', 'frame-maker', 'frame-contract.js'));
+
+function invokeBackend(methodName, ...args) {
+  return ipcRenderer.invoke('backend:invoke', methodName, args);
+}
+
+function getFrameMakerDefaults() {
+  try {
+    return ipcRenderer.sendSync('runtime:get-frame-maker-defaults') || {};
+  } catch {
+    return {};
+  }
+}
 
 const archiveBridge = {
   selectDirectory: (currentDirectory) => ipcRenderer.invoke('archive:select-directory', currentDirectory),
@@ -8,105 +18,69 @@ const archiveBridge = {
   clear: (archiveOptions) => ipcRenderer.invoke('archive:clear', archiveOptions)
 };
 
-contextBridge.exposeInMainWorld('archiveApi', archiveBridge);
-contextBridge.exposeInMainWorld('frameImportApi', {
-  importGraphics: (type) => ipcRenderer.invoke('frame:import-graphics', type)
-});
-
-let backend = null;
-let preloadError = '';
-
-try {
-  const BackendService = require(path.join(__dirname, 'src', 'backend', 'service.js'));
-  backend = new BackendService();
-} catch (error) {
-  preloadError = error?.stack || error?.message || String(error);
-  console.error('Omelette preload failed to initialize BackendService:', error);
-}
-
-function getFrameMakerDefaults() {
-  return {
-    aliases: { ...frameContract.LEGACY_PATTERN_ALIASES },
-    families: frameContract.defaultPatternFamilies(),
-    patterns: frameContract.defaultPatterns(),
-    workingSettings: frameContract.defaultWorkingSettings()
-  };
-}
-
-function backendUnavailable(methodName) {
-  return Promise.reject(new Error(`Preload backend is unavailable for ${methodName}.${preloadError ? ` ${preloadError}` : ''}`.trim()));
-}
-
 const frameMakerBridge = {
-  getConfig: () => (backend ? backend.getFrameConfig() : backendUnavailable('frameMaker.getConfig')),
-  getPatterns: () => (backend ? backend.getFramePatterns() : backendUnavailable('frameMaker.getPatterns')),
-  getPalettes: () => (backend ? backend.getFramePalettes() : backendUnavailable('frameMaker.getPalettes')),
-  getGraphics: (type) => (backend ? backend.getFrameGraphics(type) : backendUnavailable('frameMaker.getGraphics')),
-  getProfiles: () => (backend ? backend.getFrameProfiles() : backendUnavailable('frameMaker.getProfiles')),
-  addPalette: (name, colors) => (backend ? backend.addFramePalette(name, colors) : backendUnavailable('frameMaker.addPalette')),
-  lockPalette: (name) => (backend ? backend.lockFramePalette(name) : backendUnavailable('frameMaker.lockPalette')),
-  addPattern: (name, description) => (backend ? backend.addFramePattern(name, description) : backendUnavailable('frameMaker.addPattern')),
-  lockPattern: (name) => (backend ? backend.lockFramePattern(name) : backendUnavailable('frameMaker.lockPattern')),
-  setSelectedPalette: (name) => (backend ? backend.setSelectedFramePalette(name) : backendUnavailable('frameMaker.setSelectedPalette')),
-  setSelectedPattern: (name) => (backend ? backend.setSelectedFramePattern(name) : backendUnavailable('frameMaker.setSelectedPattern')),
-  importGraphics: async (type) => {
-    const result = await ipcRenderer.invoke('frame:import-graphics', type);
-    if (!backend || result?.canceled) {
-      return result;
-    }
-    const assets = await backend.importFrameGraphics(type, result.assets || []);
-    return { ...result, assets };
-  },
-  setSelectedGraphic: (type, id) => (backend ? backend.setSelectedFrameGraphic(type, id) : backendUnavailable('frameMaker.setSelectedGraphic')),
-  setBuilderMode: (mode) => (backend ? backend.setFrameBuilderMode(mode) : backendUnavailable('frameMaker.setBuilderMode')),
-  setWorkingSettings: (settings) => (backend ? backend.setFrameWorkingSettings(settings) : backendUnavailable('frameMaker.setWorkingSettings')),
-  saveProfile: (name, settings) => (backend ? backend.saveFrameProfile(name, settings) : backendUnavailable('frameMaker.saveProfile')),
-  setSelectedProfile: (id) => (backend ? backend.setSelectedFrameProfile(id) : backendUnavailable('frameMaker.setSelectedProfile')),
-  lockProfile: (id) => (backend ? backend.lockFrameProfile(id) : backendUnavailable('frameMaker.lockProfile'))
+  getConfig: () => invokeBackend('frameMaker.getConfig'),
+  getPatterns: () => invokeBackend('frameMaker.getPatterns'),
+  getPalettes: () => invokeBackend('frameMaker.getPalettes'),
+  getGraphics: (type) => invokeBackend('frameMaker.getGraphics', type),
+  getProfiles: () => invokeBackend('frameMaker.getProfiles'),
+  addPalette: (name, colors) => invokeBackend('frameMaker.addPalette', name, colors),
+  lockPalette: (name) => invokeBackend('frameMaker.lockPalette', name),
+  addPattern: (name, description) => invokeBackend('frameMaker.addPattern', name, description),
+  lockPattern: (name) => invokeBackend('frameMaker.lockPattern', name),
+  setSelectedPalette: (name) => invokeBackend('frameMaker.setSelectedPalette', name),
+  setSelectedPattern: (name) => invokeBackend('frameMaker.setSelectedPattern', name),
+  importGraphics: (type) => ipcRenderer.invoke('frame:import-graphics', type),
+  setSelectedGraphic: (type, id) => invokeBackend('frameMaker.setSelectedGraphic', type, id),
+  setBuilderMode: (mode) => invokeBackend('frameMaker.setBuilderMode', mode),
+  setWorkingSettings: (settings) => invokeBackend('frameMaker.setWorkingSettings', settings),
+  saveProfile: (name, settings) => invokeBackend('frameMaker.saveProfile', name, settings),
+  setSelectedProfile: (id) => invokeBackend('frameMaker.setSelectedProfile', id),
+  lockProfile: (id) => invokeBackend('frameMaker.lockProfile', id)
 };
 
 const schedulerApi = {
-  loadState: () => (backend ? backend.loadState() : backendUnavailable('loadState')),
-  saveState: (state) => (backend ? backend.saveState(state) : backendUnavailable('saveState')),
-  exportBackup: () => (backend ? backend.exportBackup() : backendUnavailable('exportBackup')),
-  importBackup: (path) => (backend ? backend.importBackup(path) : backendUnavailable('importBackup')),
+  loadState: () => invokeBackend('loadState'),
+  saveState: (state) => invokeBackend('saveState', state),
+  exportBackup: () => invokeBackend('exportBackup'),
+  importBackup: (path) => invokeBackend('importBackup', path),
   pickMedia: (options) => ipcRenderer.invoke('media:pick', options),
   archiveMedia: (filePaths, archiveOptions) => ipcRenderer.invoke('media:archive', filePaths, archiveOptions),
-  runPublisherNow: () => (backend && typeof backend.runPublisherNow === 'function' ? backend.runPublisherNow() : backendUnavailable('runPublisherNow')),
-  publishQueueItemNow: (queueItemId) => (backend ? backend.publishQueueItemNow(queueItemId) : backendUnavailable('publishQueueItemNow')),
+  runPublisherNow: () => invokeBackend('runPublisherNow'),
+  publishQueueItemNow: (queueItemId) => invokeBackend('publishQueueItemNow', queueItemId),
   openReplyManager: () => ipcRenderer.invoke('reply-manager:open-window'),
-  getCommentsState: () => (backend ? backend.getCommentsState() : backendUnavailable('getCommentsState')),
-  refreshCommentsNow: () => (backend ? backend.refreshCommentsNow() : backendUnavailable('refreshCommentsNow')),
-  saveCommentsSettings: (settings) => (backend ? backend.saveCommentsSettings(settings) : backendUnavailable('saveCommentsSettings')),
-  sendCommentReply: (commentId, message) => (backend ? backend.sendCommentReply(commentId, message) : backendUnavailable('sendCommentReply')),
-  updateCommentStatus: (commentId, status) => (backend ? backend.updateCommentStatus(commentId, status) : backendUnavailable('updateCommentStatus')),
-  dismissAllOpenComments: () => (backend ? backend.dismissAllOpenComments() : backendUnavailable('dismissAllOpenComments')),
-  moderateComment: (commentId, action, options) => (backend ? backend.moderateComment(commentId, action, options) : backendUnavailable('moderateComment')),
-  testConnection: () => (backend ? backend.testConnection() : backendUnavailable('testConnection')),
-  testAllConnections: () => (backend ? backend.testAllConnections() : backendUnavailable('testAllConnections')),
-  fetchMetricsOverview: (payload) => (backend ? backend.fetchMetricsOverview(payload) : backendUnavailable('fetchMetricsOverview')),
-  previewFrame: (payload) => (backend ? backend.previewFrame(payload) : backendUnavailable('previewFrame')),
-  processFrame: (payload) => (backend ? backend.processFrame(payload) : backendUnavailable('processFrame')),
-  generateComment: (payload) => (backend ? backend.generateComment(payload) : backendUnavailable('generateComment')),
+  getCommentsState: () => invokeBackend('getCommentsState'),
+  refreshCommentsNow: () => invokeBackend('refreshCommentsNow'),
+  saveCommentsSettings: (settings) => invokeBackend('saveCommentsSettings', settings),
+  sendCommentReply: (commentId, message) => invokeBackend('sendCommentReply', commentId, message),
+  updateCommentStatus: (commentId, status) => invokeBackend('updateCommentStatus', commentId, status),
+  dismissAllOpenComments: () => invokeBackend('dismissAllOpenComments'),
+  moderateComment: (commentId, action, options) => invokeBackend('moderateComment', commentId, action, options),
+  testConnection: () => invokeBackend('testConnection'),
+  testAllConnections: () => invokeBackend('testAllConnections'),
+  fetchMetricsOverview: (payload) => invokeBackend('fetchMetricsOverview', payload),
+  previewFrame: (payload) => invokeBackend('previewFrame', payload),
+  processFrame: (payload) => invokeBackend('processFrame', payload),
+  generateComment: (payload) => invokeBackend('generateComment', payload),
   onboarding: {
-    configure: (payload) => (backend ? backend.configureOnboarding(payload) : backendUnavailable('onboarding.configure')),
-    startWizard: (payload) => (backend ? backend.startOnboardingWizard(payload) : backendUnavailable('onboarding.startWizard')),
-    fetchPages: () => (backend ? backend.fetchPageList() : backendUnavailable('onboarding.fetchPages')),
-    saveSelection: (payload) => (backend ? backend.saveOnboardingPageSelection(payload) : backendUnavailable('onboarding.saveSelection')),
-    getConfig: () => (backend ? backend.getOnboardingConfig() : backendUnavailable('onboarding.getConfig')),
-    getDiagnostics: () => (backend ? backend.getOnboardingDiagnostics() : backendUnavailable('onboarding.getDiagnostics'))
+    configure: (payload) => invokeBackend('onboarding.configure', payload),
+    startWizard: (payload) => invokeBackend('onboarding.startWizard', payload),
+    fetchPages: () => invokeBackend('onboarding.fetchPages'),
+    saveSelection: (payload) => invokeBackend('onboarding.saveSelection', payload),
+    getConfig: () => invokeBackend('onboarding.getConfig'),
+    getDiagnostics: () => invokeBackend('onboarding.getDiagnostics')
   },
   frameMaker: frameMakerBridge,
   importFrameGraphics: frameMakerBridge.importGraphics,
   getFrameMakerGraphics: frameMakerBridge.getGraphics,
   commentGenerator: {
-    getFields: () => (backend ? backend.getCommentFields() : backendUnavailable('commentGenerator.getFields')),
-    addField: (name, entries) => (backend ? backend.addCommentField(name, entries) : backendUnavailable('commentGenerator.addField')),
-    updateField: (fieldId, updates) => (backend ? backend.updateCommentField(fieldId, updates) : backendUnavailable('commentGenerator.updateField')),
-    removeField: (fieldId) => (backend ? backend.removeCommentField(fieldId) : backendUnavailable('commentGenerator.removeField')),
-    addEntry: (fieldId, entry) => (backend ? backend.addCommentEntry(fieldId, entry) : backendUnavailable('commentGenerator.addEntry')),
-    updateEntry: (fieldId, entryId, updates) => (backend ? backend.updateCommentEntry(fieldId, entryId, updates) : backendUnavailable('commentGenerator.updateEntry')),
-    removeEntry: (fieldId, entryId) => (backend ? backend.removeCommentEntry(fieldId, entryId) : backendUnavailable('commentGenerator.removeEntry'))
+    getFields: () => invokeBackend('commentGenerator.getFields'),
+    addField: (name, entries) => invokeBackend('commentGenerator.addField', name, entries),
+    updateField: (fieldId, updates) => invokeBackend('commentGenerator.updateField', fieldId, updates),
+    removeField: (fieldId) => invokeBackend('commentGenerator.removeField', fieldId),
+    addEntry: (fieldId, entry) => invokeBackend('commentGenerator.addEntry', fieldId, entry),
+    updateEntry: (fieldId, entryId, updates) => invokeBackend('commentGenerator.updateEntry', fieldId, entryId, updates),
+    removeEntry: (fieldId, entryId) => invokeBackend('commentGenerator.removeEntry', fieldId, entryId)
   },
   selectArchiveDirectory: archiveBridge.selectDirectory,
   getArchiveInfo: archiveBridge.getInfo,
@@ -114,10 +88,14 @@ const schedulerApi = {
   archive: archiveBridge
 };
 
+contextBridge.exposeInMainWorld('archiveApi', archiveBridge);
+contextBridge.exposeInMainWorld('frameImportApi', {
+  importGraphics: frameMakerBridge.importGraphics
+});
 contextBridge.exposeInMainWorld('schedulerApi', schedulerApi);
 contextBridge.exposeInMainWorld('frameMakerApi', frameMakerBridge);
 contextBridge.exposeInMainWorld('omeletteRuntime', {
-  preloadOk: Boolean(backend),
-  preloadError,
+  preloadOk: true,
+  preloadError: '',
   frameMakerDefaults: getFrameMakerDefaults()
 });

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Omelette Help | Release Notes</title>
+    <link rel="stylesheet" href="./help.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero">
+        <span class="eyebrow">Release Notes</span>
+        <h1>Omelette v0.4.1</h1>
+        <p>This release focuses on desktop security hardening, dependency updates, and safer local data boundaries.</p>
+        <nav class="nav">
+          <a href="./index.html">Help Home</a>
+          <a href="./getting-started.html">Getting Started</a>
+          <a href="./privacy-and-data.html">Privacy and Data</a>
+        </nav>
+      </section>
+
+      <section class="panel">
+        <h2>Highlights</h2>
+        <ul>
+          <li>The main schedule screen now refreshes itself on the hour and half hour to keep the posting view current.</li>
+          <li>Promo Builder output now inserts a blank line between included buckets.</li>
+          <li>The separate developer log window is disabled and Developer Tools were removed from the View menu.</li>
+          <li>The emoji picker now ships with a much larger bundled catalog and surfaces both recent and most-used emoji.</li>
+          <li>Reply Manager support is now part of the packaged workflow.</li>
+          <li>This help set is bundled with the app and available from the Help menu.</li>
+          <li>Renderer windows now run sandboxed, with backend work moved behind explicit main-process IPC.</li>
+          <li>Meta tokens and app secrets are kept out of renderer-facing state, backups, and page lists.</li>
+          <li>Archive operations now reject unsafe archive roots and unsupported media paths.</li>
+          <li>Electron was upgraded and dependency audit now reports zero known vulnerabilities.</li>
+        </ul>
+      </section>
+
+      <section class="panel">
+        <h2>Recommended rollout checks</h2>
+        <ol>
+          <li>Confirm Meta onboarding still completes on the target machine.</li>
+          <li>Queue one post with a first comment and verify the scheduler state updates as expected.</li>
+          <li>Open the Help menu and confirm the bundled pages load inside Omelette.</li>
+          <li>If archive mode is enabled, verify read and write access to the configured archive folder.</li>
+        </ol>
+      </section>
+    </main>
+  </body>
+</html>

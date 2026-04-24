@@ -457,7 +457,7 @@ function setModerationStatus(message) {
 }
 
 function setLink(node, url) {
-  const normalized = String(url || "").trim();
+  const normalized = safeExternalUrl(url);
   node.href = normalized || "#";
   node.classList.toggle("hidden", !normalized);
 }
@@ -546,6 +546,15 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+function safeExternalUrl(value) {
+  try {
+    const parsed = new URL(String(value || "").trim());
+    return parsed.protocol === "https:" ? parsed.toString() : "";
+  } catch {
+    return "";
+  }
 }
 
 bootstrap().catch((error) => {

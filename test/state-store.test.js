@@ -111,3 +111,38 @@ test('state store can export and import backups without touching live repo confi
     assert.equal(restored.categories[0].name, 'Launches');
   });
 });
+
+test('state store strips legacy renderer secrets before returning or exporting state', async () => {
+  await withTempStore(async (tempRoot) => {
+    const stateStore = loadStateStore(tempRoot);
+    const baseRenderer = await stateStore.loadRendererState();
+
+    await stateStore.saveRendererState({
+      ...baseRenderer,
+      settings: {
+        ...baseRenderer.settings,
+        systemUserToken: 'system-token',
+        appSecret: 'app-secret',
+        pageToken: 'page-token',
+        userAccessToken: 'user-token',
+        longLivedUserAccessToken: 'long-user-token',
+        pendingOAuthState: 'oauth-state',
+        pages: [{ id: 'page-1', name: 'Main Page', access_token: 'page-token' }]
+      }
+    });
+
+    const renderer = await stateStore.loadRendererState();
+    const backup = await stateStore.exportBackup();
+    const backupJson = JSON.parse(await fs.readFile(backup.path, 'utf8'));
+
+    assert.equal(renderer.settings.systemUserToken, '');
+    assert.equal(renderer.settings.appSecret, '');
+    assert.equal(renderer.settings.pageToken, '');
+    assert.equal(renderer.settings.userAccessToken, '');
+    assert.equal(renderer.settings.longLivedUserAccessToken, '');
+    assert.equal(renderer.settings.pendingOAuthState, '');
+    assert.equal(renderer.settings.pages[0].access_token, undefined);
+    assert.equal(backupJson.renderer.settings.appSecret, '');
+    assert.equal(backupJson.renderer.settings.pages[0].access_token, undefined);
+  });
+});

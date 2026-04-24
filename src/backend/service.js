@@ -148,10 +148,53 @@ function normalizeRendererState(state = {}) {
   } = state || {};
   return {
     ...persistableState,
-    settings: persistableState.settings || {},
+    settings: sanitizeRendererSettings(persistableState.settings || {}),
     categories: Array.isArray(persistableState.categories) ? persistableState.categories : [],
     queueItems: Array.isArray(persistableState.queueItems) ? persistableState.queueItems.map(normalizeQueueItem) : [],
     scheduleSlots: Array.isArray(persistableState.scheduleSlots) ? persistableState.scheduleSlots.map(normalizeScheduleSlot) : []
+  };
+}
+
+function sanitizeRendererSettings(settings = {}) {
+  return {
+    ...settings,
+    systemUserToken: '',
+    appSecret: '',
+    pageToken: '',
+    userAccessToken: '',
+    longLivedUserAccessToken: '',
+    pendingOAuthState: '',
+    pages: sanitizePagesForRenderer(settings.pages)
+  };
+}
+
+function sanitizePagesForRenderer(pages = []) {
+  return (Array.isArray(pages) ? pages : [])
+    .map((page) => ({
+      id: String(page?.id || '').trim(),
+      name: String(page?.name || '').trim() || 'Untitled Page',
+      isEnabled: page?.isEnabled !== false,
+      source: String(page?.source || '').trim()
+    }))
+    .filter((page) => page.id);
+}
+
+function sanitizeOnboardingConfigForRenderer(config = {}) {
+  const diagnostics = {};
+  if (config && typeof config === 'object') {
+    diagnostics.appConfigured = Boolean(config.appId);
+    diagnostics.redirectUri = config.redirectUri || '';
+    diagnostics.grantedScopes = Array.isArray(config.grantedScopes) ? config.grantedScopes.slice() : [];
+    diagnostics.pageCount = sanitizePagesForRenderer(config.pages).length;
+    diagnostics.defaultPageId = config.pageId || '';
+  }
+  return {
+    appId: String(config?.appId || ''),
+    redirectUri: String(config?.redirectUri || ''),
+    scopes: Array.isArray(config?.scopes) ? config.scopes.slice() : [],
+    pages: sanitizePagesForRenderer(config?.pages),
+    defaultPageId: String(config?.pageId || ''),
+    diagnostics
   };
 }
 
@@ -551,12 +594,14 @@ class BackendService {
 
   async configureOnboarding(payload) {
     await this.ensureReady();
-    return this.onboarding.configureApp(payload);
+    const config = await this.onboarding.configureApp(payload);
+    return sanitizeOnboardingConfigForRenderer(config);
   }
 
   async getOnboardingConfig() {
     await this.ensureReady();
-    return this.onboarding.getConfig();
+    const config = await this.onboarding.getConfig();
+    return sanitizeOnboardingConfigForRenderer(config);
   }
 
   async getOnboardingDiagnostics() {
@@ -577,7 +622,8 @@ class BackendService {
 
   async fetchPageList() {
     await this.ensureReady();
-    return this.onboarding.fetchPageList();
+    const pages = await this.onboarding.fetchPageList();
+    return sanitizePagesForRenderer(pages);
   }
 
   async saveOnboardingPageSelection(payload) {

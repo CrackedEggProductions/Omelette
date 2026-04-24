@@ -1,6 +1,7 @@
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
+const crypto = require('crypto');
 const path = require('path');
 const { URL, URLSearchParams } = require('url');
 const { spawn } = require('child_process');
@@ -54,7 +55,7 @@ function openBrowser(url) {
 }
 
 function generateState() {
-  return `omelette-${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+  return `omelette-${Date.now()}-${crypto.randomBytes(24).toString('hex')}`;
 }
 
 function normalizeRedirectUri(uri) {
@@ -79,13 +80,14 @@ function isLocalRedirectUri(uri) {
 function listenForRedirect({ redirectUri = DEFAULT_LOCAL_HANDOFF_URI } = {}) {
   const parsed = normalizeRedirectUri(redirectUri);
   const path = parsed.path;
+  const listenHost = parsed.host === '::1' ? '::1' : 'localhost';
   let resolved = false;
   let server;
   let rejectHandler;
   const promise = new Promise((resolve, reject) => {
     rejectHandler = reject;
     server = http.createServer((req, res) => {
-      const inbound = new URL(req.url, `http://localhost:${parsed.port}`);
+      const inbound = new URL(req.url, `http://${listenHost}:${parsed.port}`);
       if (inbound.pathname !== path) {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
         res.end('Waiting for the Omelette redirect...');
@@ -104,7 +106,7 @@ function listenForRedirect({ redirectUri = DEFAULT_LOCAL_HANDOFF_URI } = {}) {
       server.close();
     });
     server.on('error', reject);
-    server.listen(parsed.port);
+    server.listen(parsed.port, listenHost);
   });
   return {
     redirect: parsed.href,

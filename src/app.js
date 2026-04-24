@@ -3862,12 +3862,14 @@ function renderMetricsPostsTable() {
         </tr>
       </thead>
       <tbody>
-        ${posts.map((post) => `
+        ${posts.map((post) => {
+          const permalinkUrl = safeExternalUrl(post.permalinkUrl);
+          return `
           <tr>
             <td>${escapeHtml(formatMetricsDate(post.createdTime))}</td>
             <td class="post-preview-cell">
               <div class="post-preview-title">${escapeHtml(post.messagePreview || "Untitled post")}</div>
-              ${post.permalinkUrl ? `<div><a href="${escapeHtml(post.permalinkUrl)}" target="_blank" rel="noreferrer">Open post</a></div>` : ""}
+              ${permalinkUrl ? `<div><a href="${escapeHtml(permalinkUrl)}" target="_blank" rel="noreferrer">Open post</a></div>` : ""}
             </td>
             <td>${escapeHtml(formatMetricValue(post.reactions))}</td>
             <td>${escapeHtml(formatMetricValue(post.comments))}</td>
@@ -3876,7 +3878,8 @@ function renderMetricsPostsTable() {
             <td>${escapeHtml(formatMetricValue(post.insights?.post_impressions_unique))}</td>
             <td>${escapeHtml(formatMetricValue(post.insights?.post_engaged_users))}</td>
           </tr>
-        `).join("")}
+        `;
+        }).join("")}
       </tbody>
     </table>
   `;
@@ -5080,6 +5083,15 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+function safeExternalUrl(value) {
+  try {
+    const parsed = new URL(String(value || "").trim());
+    return parsed.protocol === "https:" ? parsed.toString() : "";
+  } catch {
+    return "";
+  }
 }
 
 function setStatusMessage(message) {

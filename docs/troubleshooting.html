@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Omelette Help | Troubleshooting</title>
+    <link rel="stylesheet" href="./help.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero">
+        <span class="eyebrow">Troubleshooting</span>
+        <h1>Fix common Omelette problems</h1>
+        <p>Most issues fall into one of four groups: onboarding, Page access, scheduling state, or local file paths.</p>
+        <nav class="nav">
+          <a href="./index.html">Help Home</a>
+          <a href="./getting-started.html">Getting Started</a>
+          <a href="./release-notes.html">Release Notes</a>
+        </nav>
+      </section>
+
+      <section class="panel">
+        <h2>Pages are missing or empty</h2>
+        <ul>
+          <li>Open Settings and run the Meta connection flow again.</li>
+          <li>Use <strong>Refresh Pages</strong> after signing in.</li>
+          <li>Confirm the connected Meta user actually has rights on the target Page.</li>
+          <li>If the token expired, reconnect and then save the selected Pages again.</li>
+        </ul>
+      </section>
+
+      <section class="panel">
+        <h2>A scheduled slot did not post</h2>
+        <ul>
+          <li>Check whether the slot is marked <code>failed</code>, <code>retrying</code>, <code>awaiting-content</code>, or <code>facebook-scheduled</code>.</li>
+          <li>If it is waiting for content, make sure the matching category still has queued items.</li>
+          <li>If it failed, reconnect Meta first, then inspect the queue item error message.</li>
+          <li>If the publish time is too close, move the slot later so Facebook scheduling has enough lead time.</li>
+        </ul>
+      </section>
+
+      <section class="panel">
+        <h2>Media could not be found or archived</h2>
+        <ul>
+          <li>Confirm the source file still exists where you selected it.</li>
+          <li>Check the archive folder path in Settings if archive mode is enabled.</li>
+          <li>Make sure the machine can read from the source path and write to the archive path.</li>
+          <li>If you used move mode, remember the original file may have been relocated into the archive.</li>
+        </ul>
+      </section>
+
+      <section class="panel">
+        <h2>Reply Manager is empty</h2>
+        <ul>
+          <li>Reconnect Meta if the token is stale.</li>
+          <li>Confirm the selected Pages are still enabled in Settings.</li>
+          <li>Refresh the comments view after checking connection status.</li>
+        </ul>
+      </section>
+
+      <section class="panel callout">
+        <h2>Where Omelette keeps its local data</h2>
+        <p>Omelette stores its local state under the current user's application-data location. If you are diagnosing a machine-specific problem, start by checking the local Omelette config and archive folders on that machine.</p>
+      </section>
+    </main>
+  </body>
+</html>

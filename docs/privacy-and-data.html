@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Omelette Help | Privacy and Data</title>
+    <link rel="stylesheet" href="./help.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero">
+        <span class="eyebrow">Privacy and Data</span>
+        <h1>What Omelette stores and sends</h1>
+        <p>Omelette is designed as a local-first desktop app. Its working data lives on the machine running it, with Meta API calls used only where the product needs them.</p>
+        <nav class="nav">
+          <a href="./index.html">Help Home</a>
+          <a href="./getting-started.html">Getting Started</a>
+          <a href="./troubleshooting.html">Troubleshooting</a>
+        </nav>
+      </section>
+
+      <section class="panel">
+        <h2>Stored locally</h2>
+        <table class="meta-table">
+          <tr>
+            <th>App settings</th>
+            <td>Theme, default Page, archive preferences, recent emoji, most-used emoji counts, and other local UI state.</td>
+          </tr>
+          <tr>
+            <th>Queue and schedule state</th>
+            <td>Categories, scheduled slots, queued posts, first comments, and publish status history used by Omelette.</td>
+          </tr>
+          <tr>
+            <th>Frame Maker state</th>
+            <td>Palettes, pattern selections, profiles, imported frame graphics, and working settings.</td>
+          </tr>
+          <tr>
+            <th>Archive copies</th>
+            <td>Any media Omelette copies or moves into the configured archive folder.</td>
+          </tr>
+        </table>
+      </section>
+
+      <section class="panel">
+        <h2>Sent to Meta</h2>
+        <ul>
+          <li>Authentication requests during onboarding.</li>
+          <li>Page lookups and Page-selection diagnostics.</li>
+          <li>Post publish or schedule requests for queued items.</li>
+          <li>Metrics requests when the metrics screen is refreshed.</li>
+          <li>Reply-management actions such as reply, hide, delete, block, or react.</li>
+        </ul>
+      </section>
+
+      <section class="panel">
+        <h2>Not intended as a cloud service</h2>
+        <p>Omelette does not operate as a general remote sync platform. If you install it on another machine, that machine needs its own local state, credentials, and archive access unless you deliberately migrate or restore a backup.</p>
+      </section>
+
+      <section class="panel callout">
+        <h2>Distribution note</h2>
+        <p>If you distribute Omelette beyond a single trusted machine, document who controls the Meta credentials, where the archive lives, and who has access to the local machine profile that stores Omelette state.</p>
+      </section>
+    </main>
+  </body>
+</html>
