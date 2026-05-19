@@ -1,21 +1,11 @@
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { resolveOmeletteDataDir } = require('../../src/shared/data-paths');
 
 let safeStorage = null;
 try {
   ({ safeStorage } = require('electron'));
 } catch {}
-
-function resolveOmeletteDataDir() {
-  if (process.platform === 'win32' && process.env.APPDATA) {
-    return path.join(process.env.APPDATA, 'Omelette');
-  }
-  if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'Omelette');
-  }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'Omelette');
-}
 
 const CONFIG_DIR = path.join(resolveOmeletteDataDir(), 'config');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'omelette-config.json');

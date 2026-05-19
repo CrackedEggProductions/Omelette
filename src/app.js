@@ -5,17 +5,8 @@ const state = {
   visibleDate: new Date(),
   viewMode: "month",
   dayDetailDate: "",
+  draftMediaPaths: [],
   draftMediaPath: "",
-  frameSourcePath: "",
-  framePreviewPath: "",
-  frameOutputPath: "",
-  frameSettings: {},
-  frameMakerPatterns: [],
-  frameMakerPalettes: [],
-  frameMakerBackgrounds: [],
-  frameMakerFrames: [],
-  frameMakerCornerIcons: [],
-  frameMakerProfiles: [],
   commentFields: [],
   editingQueueItemId: "",
   dragQueueItemId: "",
@@ -25,12 +16,8 @@ const state = {
   pageStatuses: new Map(),
   editingCategoryId: "",
   editingPostId: "",
+  editorMediaPaths: [],
   editorMediaPath: "",
-  editorFrameSourcePath: "",
-  editorFramePreviewPath: "",
-  editorFrameOutputPath: "",
-  editorFrameSettings: {},
-  activeMediaTarget: "composer",
   activeTextFieldId: "queue-text",
   emojiSearchQuery: "",
   activeEmojiCategory: "recent",
@@ -69,57 +56,6 @@ const EMOJI_RECENT_DISPLAY_LIMIT = 5;
 const EMOJI_RECENT_STORAGE_LIMIT = 10;
 const EMOJI_FREQUENT_DISPLAY_LIMIT = 10;
 const THEME_STORAGE_KEY = "omelette-theme";
-const FALLBACK_FRAME_PATTERN_FAMILIES = [
-  { key: "shapes", label: "Shapes" },
-  { key: "lines", label: "Stripes and lines" },
-  { key: "geometry", label: "Geometry and tiling" },
-  { key: "gradients", label: "Gradients" },
-  { key: "textures", label: "Textures" },
-  { key: "cute", label: "Cute and crafty motifs" }
-];
-const FALLBACK_FRAME_PATTERN_ALIASES = {
-  dots: "circles",
-  stripes: "horizontal-stripes"
-};
-const FALLBACK_FRAME_PATTERNS = [
-  { name: "circles", label: "Circles", family: "shapes", description: "Repeated circular dots across the frame", locked: false }
-];
-const FALLBACK_FRAME_WORKING_SETTINGS = {
-  builderMode: "basic",
-  backgroundBand: 48,
-  borderMode: "custom",
-  recipeShuffleSeed: "",
-  selectedPatternNames: ["circles"],
-  pattern_mode: "circles",
-  border_width: 24,
-  borderColors: ["#2F6BFF", "#1E3A8A", "#60A5FA"],
-  backgroundColors: ["#F6F4EF", "#FFF1C7", "#E8F2FF"],
-  patternColors: ["#1E3A8A", "#2F6BFF", "#0F766E"],
-  patternDensity: 52,
-  profileId: "",
-  backgroundAssetId: "",
-  frameAssetId: "",
-  cornerAssetId: "",
-  iconCorner: "top-right",
-  iconPlacement: "half-overlap",
-  iconScalePercent: 34,
-  iconOpacityPercent: 100
-};
-const FRAME_RUNTIME_DEFAULTS = window.omeletteRuntime?.frameMakerDefaults || {};
-const FRAME_PATTERN_FAMILIES = Array.isArray(FRAME_RUNTIME_DEFAULTS.families) && FRAME_RUNTIME_DEFAULTS.families.length
-  ? FRAME_RUNTIME_DEFAULTS.families.map((family) => ({ ...family }))
-  : FALLBACK_FRAME_PATTERN_FAMILIES;
-const FRAME_PATTERN_ALIASES = {
-  ...FALLBACK_FRAME_PATTERN_ALIASES,
-  ...(FRAME_RUNTIME_DEFAULTS.aliases || {})
-};
-const DEFAULT_FRAME_PATTERNS = Array.isArray(FRAME_RUNTIME_DEFAULTS.patterns) && FRAME_RUNTIME_DEFAULTS.patterns.length
-  ? FRAME_RUNTIME_DEFAULTS.patterns.map((pattern) => ({ ...pattern }))
-  : FALLBACK_FRAME_PATTERNS;
-const DEFAULT_FRAME_WORKING_SETTINGS = {
-  ...FALLBACK_FRAME_WORKING_SETTINGS,
-  ...(FRAME_RUNTIME_DEFAULTS.workingSettings || {})
-};
 const archiveSettingsApi = window.OmeletteArchiveSettings || {};
 const normalizeArchiveSettings = typeof archiveSettingsApi.normalizeArchiveSettings === "function"
   ? archiveSettingsApi.normalizeArchiveSettings
@@ -132,7 +68,6 @@ const normalizeArchiveSettings = typeof archiveSettingsApi.normalizeArchiveSetti
       lastAutoClearAt: "",
       ...(archive || {})
     });
-let persistFrameSettingsTimer = null;
 let pageStatusRefreshTimer = null;
 let scheduleAutoRefreshTimer = null;
 let pendingScheduleAutoRefresh = false;
@@ -160,108 +95,6 @@ function writeStoredTheme(theme) {
   try {
     window.localStorage.setItem(THEME_STORAGE_KEY, theme);
   } catch {}
-}
-
-function normalizeFramePatternEntry(pattern = {}) {
-  const normalizedName = FRAME_PATTERN_ALIASES[pattern.name] || pattern.name || DEFAULT_FRAME_PATTERNS[0].name;
-  const fallback = DEFAULT_FRAME_PATTERNS.find((entry) => entry.name === normalizedName);
-  return {
-    name: normalizedName,
-    label: pattern.label || fallback?.label || normalizedName,
-    family: pattern.family || fallback?.family || "custom",
-    description: pattern.description || fallback?.description || "",
-    locked: Boolean(pattern.locked)
-  };
-}
-
-function getFramePatternLibrary() {
-  const patterns = state.frameMakerPatterns.length ? state.frameMakerPatterns : DEFAULT_FRAME_PATTERNS;
-  return patterns.map((pattern) => normalizeFramePatternEntry(pattern));
-}
-
-function normalizeSelectedFramePatternNames(patternNames = [], patterns = getFramePatternLibrary(), fallbackName = "") {
-  const availableNames = new Set(patterns.map((pattern) => pattern.name));
-  const source = Array.isArray(patternNames) ? patternNames : [patternNames];
-  const normalized = source
-    .map((name) => FRAME_PATTERN_ALIASES[name] || name || "")
-    .filter((name, index, collection) => Boolean(name) && availableNames.has(name) && collection.indexOf(name) === index);
-  const fallbackPattern = FRAME_PATTERN_ALIASES[fallbackName] || fallbackName || patterns[0]?.name || DEFAULT_FRAME_PATTERNS[0].name;
-  if (!normalized.length && fallbackPattern) {
-    normalized.push(fallbackPattern);
-  }
-  return normalized;
-}
-
-function resolveFramePatternSelection(settings = state.frameSettings) {
-  const patterns = getFramePatternLibrary();
-  const selectedPatternNames = normalizeSelectedFramePatternNames(
-    settings.selectedPatternNames || [settings.pattern_mode],
-    patterns,
-    settings.pattern_mode
-  );
-  const primaryPattern = selectedPatternNames[0] || patterns[0]?.name || DEFAULT_FRAME_PATTERNS[0].name;
-  return {
-    patterns,
-    primaryPattern,
-    selectedPatternNames
-  };
-}
-
-function syncVisibleFramePatternControls(settings = state.frameSettings) {
-  const selection = resolveFramePatternSelection(settings);
-  const selectedNames = new Set(selection.selectedPatternNames);
-  if (elements.framePattern) {
-    elements.framePattern.value = selection.primaryPattern;
-  }
-  if (elements.framePatternGroups) {
-    elements.framePatternGroups
-      .querySelectorAll("[data-frame-pattern-name]")
-      .forEach((button) => {
-        const patternName = button.getAttribute("data-frame-pattern-name") || "";
-        const isActive = selectedNames.has(patternName);
-        button.classList.toggle("is-active", isActive);
-        button.setAttribute("aria-pressed", isActive ? "true" : "false");
-      });
-  }
-}
-
-function drawDiamond(context, x, y, size) {
-  context.beginPath();
-  context.moveTo(x, y - size);
-  context.lineTo(x + size, y);
-  context.lineTo(x, y + size);
-  context.lineTo(x - size, y);
-  context.closePath();
-  context.fill();
-}
-
-function drawStar(context, x, y, outerRadius, innerRadius) {
-  context.beginPath();
-  for (let point = 0; point < 10; point += 1) {
-    const angle = -Math.PI / 2 + point * (Math.PI / 5);
-    const radius = point % 2 === 0 ? outerRadius : innerRadius;
-    const px = x + Math.cos(angle) * radius;
-    const py = y + Math.sin(angle) * radius;
-    if (point === 0) {
-      context.moveTo(px, py);
-    } else {
-      context.lineTo(px, py);
-    }
-  }
-  context.closePath();
-  context.fill();
-}
-
-function drawHeart(context, x, y, size) {
-  const topCurveHeight = size * 0.3;
-  context.beginPath();
-  context.moveTo(x, y + size * 0.3);
-  context.bezierCurveTo(x, y, x - size * 0.55, y - topCurveHeight, x - size * 0.55, y + size * 0.08);
-  context.bezierCurveTo(x - size * 0.55, y + size * 0.45, x - size * 0.12, y + size * 0.62, x, y + size * 0.88);
-  context.bezierCurveTo(x + size * 0.12, y + size * 0.62, x + size * 0.55, y + size * 0.45, x + size * 0.55, y + size * 0.08);
-  context.bezierCurveTo(x + size * 0.55, y - topCurveHeight, x, y, x, y + size * 0.3);
-  context.closePath();
-  context.fill();
 }
 
 function resolveTheme(themeOverride) {
@@ -409,7 +242,6 @@ Object.assign(elements, {
   testConnectionButton: document.querySelector("#test-connection-button"),
   scheduleScreenButton: document.querySelector("#schedule-screen-button"),
   metricsScreenButton: document.querySelector("#metrics-screen-button"),
-  frameMakerToolbarButton: document.querySelector("#frame-maker-toolbar-button"),
   commentGeneratorToolbarButton: document.querySelector("#comment-generator-toolbar-button"),
   replyManagerToolbarButton: document.querySelector("#reply-manager-toolbar-button"),
   themeToggleButton: document.querySelector("#theme-toggle-button"),
@@ -439,13 +271,10 @@ Object.assign(elements, {
   activeCategoryBanner: document.querySelector("#active-category-banner"),
   queueType: document.querySelector("#queue-type"),
   queueText: document.querySelector("#queue-text"),
-  queueUseFrame: document.querySelector("#queue-use-frame"),
-  queueFrameProfile: document.querySelector("#queue-frame-profile"),
   queueFirstComment: document.querySelector("#queue-first-comment"),
   queuePosition: document.querySelector("#queue-position"),
   pickMediaButton: document.querySelector("#pick-media-button"),
   openEmojiButton: document.querySelector("#open-emoji-button"),
-  openFrameButton: document.querySelector("#open-frame-button"),
   mediaPath: document.querySelector("#media-path"),
   mediaPreview: document.querySelector("#media-preview"),
   generateCommentButton: document.querySelector("#generate-comment-button"),
@@ -464,9 +293,6 @@ Object.assign(elements, {
   postEditorPickMedia: document.querySelector("#post-editor-pick-media"),
   postEditorOpenEmoji: document.querySelector("#post-editor-open-emoji"),
   postEditorMediaPath: document.querySelector("#post-editor-media-path"),
-  postEditorUseFrame: document.querySelector("#post-editor-use-frame"),
-  postEditorFrameProfile: document.querySelector("#post-editor-frame-profile"),
-  postEditorOpenFrame: document.querySelector("#post-editor-open-frame"),
   postEditorMediaPreview: document.querySelector("#post-editor-media-preview"),
   postEditorGenerateComment: document.querySelector("#post-editor-generate-comment"),
   postEditorFirstComment: document.querySelector("#post-editor-first-comment"),
@@ -506,62 +332,8 @@ Object.assign(elements, {
   emojiSearch: document.querySelector("#emoji-search"),
   emojiTabs: document.querySelector("#emoji-tabs"),
   emojiGrid: document.querySelector("#emoji-grid"),
-  frameModal: document.querySelector("#frame-modal"),
-  closeFrameButton: document.querySelector("#close-frame-button"),
-  frameResetButton: document.querySelector("#frame-reset-button"),
-  frameRandomizeButton: document.querySelector("#frame-randomize-button"),
-  previewFrameButton: document.querySelector("#preview-frame-button"),
-  processFrameButton: document.querySelector("#process-frame-button"),
-  frameStatus: document.querySelector("#frame-status"),
-  framePreview: document.querySelector("#frame-preview"),
-  frameBuilderMode: document.querySelector("#frame-builder-mode"),
-  frameBuilderHelp: document.querySelector("#frame-builder-help"),
-  frameAdvancedSection: document.querySelector("#frame-advanced-section"),
-  frameBackgroundBand: document.querySelector("#frame-background-band"),
-  frameBorderToggle: document.querySelector("#frame-border-toggle"),
-  frameBorderMode: document.querySelector("#frame-border-mode"),
-  framePatternDensity: document.querySelector("#frame-pattern-density"),
-  framePatternGroups: document.querySelector("#frame-pattern-groups"),
-  framePatternFamilyShapes: document.querySelector("#frame-pattern-family-shapes"),
-  framePatternFamilyLines: document.querySelector("#frame-pattern-family-lines"),
-  framePatternFamilyGeometry: document.querySelector("#frame-pattern-family-geometry"),
-  framePatternFamilyGradients: document.querySelector("#frame-pattern-family-gradients"),
-  framePatternFamilyTextures: document.querySelector("#frame-pattern-family-textures"),
-  framePatternFamilyCute: document.querySelector("#frame-pattern-family-cute"),
-  frameProfile: document.querySelector("#frame-profile"),
-  frameProfileName: document.querySelector("#frame-profile-name"),
-  frameProfileSaveButton: document.querySelector("#frame-profile-save"),
-  frameProfileLockButton: document.querySelector("#frame-profile-lock"),
-  framePattern: document.querySelector("#frame-pattern"),
-  framePatternLockButton: document.querySelector("#frame-pattern-lock"),
-  framePalette: document.querySelector("#frame-palette"),
-  framePaletteName: document.querySelector("#frame-palette-name"),
-  framePaletteColors: document.querySelector("#frame-palette-colors"),
-  framePaletteAddButton: document.querySelector("#frame-palette-add"),
-  framePaletteLockButton: document.querySelector("#frame-palette-lock"),
-  frameBackgroundAsset: document.querySelector("#frame-background-asset"),
-  frameBackgroundImportButton: document.querySelector("#frame-background-import"),
-  frameFrameAsset: document.querySelector("#frame-frame-asset"),
-  frameFrameImportButton: document.querySelector("#frame-frame-import"),
-  frameCornerAsset: document.querySelector("#frame-corner-asset"),
-  frameCornerImportButton: document.querySelector("#frame-corner-import"),
-  frameIconFileInput: document.querySelector("#frame-icon-file-input"),
-  frameIconCorner: document.querySelector("#frame-icon-corner"),
-  frameIconPlacement: document.querySelector("#frame-icon-placement"),
-  frameIconScale: document.querySelector("#frame-icon-scale"),
-  frameIconOpacity: document.querySelector("#frame-icon-opacity"),
-  frameBorderWidth: document.querySelector("#frame-border-width"),
-  frameBorderWidthValue: document.querySelector("#frame-border-width-value"),
-  frameLogoACorner: document.querySelector("#frame-logo-a-corner"),
-  frameLogoBCorner: document.querySelector("#frame-logo-b-corner")
 });
 
-const FRAME_RECIPE_SLOT_NUMBERS = [1, 2, 3];
-const FRAME_BACKGROUND_BAND_MULTIPLIERS = [2, 3, 4, 5];
-elements.frameRecipeColorInputs = FRAME_RECIPE_SLOT_NUMBERS.map((slot) => document.querySelector(`#frame-recipe-color-${slot}`));
-elements.frameRecipeColorPickers = FRAME_RECIPE_SLOT_NUMBERS.map((slot) => document.querySelector(`#frame-recipe-color-${slot}-picker`));
-elements.frameBackgroundBandOptions = Array.from(document.querySelectorAll("[data-frame-background-multiplier]"));
-elements.frameBackgroundBandValue = document.querySelector("#frame-background-band-value");
 
 const createArchiveUi = window.OmeletteArchiveUI?.createArchiveUi;
 const createArchiveController = window.OmeletteArchiveController?.createArchiveController;
@@ -686,312 +458,25 @@ function bindArchiveControls() {
 
 bindArchiveControls();
 
-function bindFrameMakerControls() {
-  if (elements.frameMakerToolbarButton && elements.frameMakerToolbarButton.dataset.bound !== "true") {
-    elements.frameMakerToolbarButton.dataset.bound = "true";
-    elements.frameMakerToolbarButton.addEventListener("click", () => {
-      openFrameMakerPanel().catch((error) => {
-        console.error("Frame Maker open failed", error);
-        setStatusMessage(error?.message || "Frame Maker could not be opened.");
-      });
-    });
-  }
-  if (elements.closeFrameButton && elements.closeFrameButton.dataset.bound !== "true") {
-    elements.closeFrameButton.dataset.bound = "true";
-    elements.closeFrameButton.addEventListener("click", closeFrameModal);
-  }
-  if (elements.frameResetButton && elements.frameResetButton.dataset.bound !== "true") {
-    elements.frameResetButton.dataset.bound = "true";
-    elements.frameResetButton.addEventListener("click", () => {
-      onResetFrameSettings().catch((error) => {
-        console.error("Frame reset failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not reset the frame.";
-      });
-    });
-  }
-  if (elements.frameRandomizeButton && elements.frameRandomizeButton.dataset.bound !== "true") {
-    elements.frameRandomizeButton.dataset.bound = "true";
-    elements.frameRandomizeButton.addEventListener("click", () => {
-      onRandomizeFrame().catch((error) => {
-        console.error("Frame randomize failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not generate a random frame.";
-      });
-    });
-  }
-  if (elements.frameBorderToggle && elements.frameBorderToggle.dataset.bound !== "true") {
-    elements.frameBorderToggle.dataset.bound = "true";
-    elements.frameBorderToggle.addEventListener("click", () => {
-      state.frameSettings.borderMode = state.frameSettings.borderMode === "none" ? "custom" : "none";
-      if (elements.frameBorderMode) {
-        elements.frameBorderMode.value = state.frameSettings.borderMode;
-      }
-      syncFrameControls({ renderPreview: false });
-      schedulePersistFrameSettings();
-      setFramePreviewPendingStatus();
-    });
-  }
-  if (elements.previewFrameButton && elements.previewFrameButton.dataset.bound !== "true") {
-    elements.previewFrameButton.dataset.bound = "true";
-    elements.previewFrameButton.addEventListener("click", () => {
-      onPreviewFrame().catch((error) => {
-        console.error("Frame preview failed", error);
-        elements.frameStatus.textContent = error?.message || "Frame preview failed.";
-      });
-    });
-  }
-  if (elements.processFrameButton && elements.processFrameButton.dataset.bound !== "true") {
-    elements.processFrameButton.dataset.bound = "true";
-    elements.processFrameButton.addEventListener("click", () => {
-      onProcessFrame().catch((error) => {
-        console.error("Frame confirm failed", error);
-        elements.frameStatus.textContent = error?.message || "Frame confirm failed.";
-      });
-    });
-  }
-  if (elements.framePatternGroups && elements.framePatternGroups.dataset.bound !== "true") {
-    elements.framePatternGroups.dataset.bound = "true";
-    elements.framePatternGroups.addEventListener("click", (event) => {
-      const button = event.target.closest("[data-frame-pattern-name]");
-      if (!button) {
-        return;
-      }
-      onFramePatternChange(button.getAttribute("data-frame-pattern-name") || "").catch((error) => {
-        console.error("Frame pattern change failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not change pattern.";
-      });
-    });
-  }
-  if (elements.frameBuilderMode && elements.frameBuilderMode.dataset.bound !== "true") {
-    elements.frameBuilderMode.dataset.bound = "true";
-    elements.frameBuilderMode.addEventListener("change", () => {
-      onFrameBuilderModeChange().catch((error) => {
-        console.error("Frame builder mode change failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not change Frame Maker mode.";
-      });
-    });
-  }
-  [
-    elements.frameBorderMode,
-    elements.frameBorderWidth,
-    ...elements.frameRecipeColorInputs,
-    ...elements.frameRecipeColorPickers,
-    elements.framePatternDensity,
-    elements.frameIconCorner,
-    elements.frameIconPlacement,
-    elements.frameIconScale,
-    elements.frameIconOpacity
-  ].forEach((control) => {
-    if (!control || control.dataset.bound === "true") {
-      return;
-    }
-    control.dataset.bound = "true";
-    control.addEventListener(control.type === "text" ? "change" : "input", () => {
-      const defaults = defaultFrameSettings();
-      const linkedColors = sanitizeFrameRecipeColors(
-        collectRecipeColors(
-          elements.frameRecipeColorInputs,
-          elements.frameRecipeColorPickers,
-          resolveLinkedFrameRecipeColors(state.frameSettings, defaults),
-          defaults.borderColors
-        ),
-        defaults.borderColors
-      );
-      syncRecipeColorControls(elements.frameRecipeColorInputs, elements.frameRecipeColorPickers, linkedColors);
-      state.frameSettings = collectFrameSettings();
-      syncFrameBorderWidthLabel(state.frameSettings.border_width);
-      renderFrameBuilderState();
-      schedulePersistFrameSettings();
-      setFramePreviewPendingStatus();
-    });
-  });
-  elements.frameBackgroundBandOptions.forEach((button) => {
-    if (!button || button.dataset.bound === "true") {
-      return;
-    }
-    button.dataset.bound = "true";
-    button.addEventListener("click", () => {
-      const borderWidth = clampFrameBorderWidth(elements.frameBorderWidth?.value, defaultFrameSettings().border_width);
-      const multiplier = Number(button.dataset.frameBackgroundMultiplier) || FRAME_BACKGROUND_BAND_MULTIPLIERS[0];
-      syncFrameBackgroundControls(multiplier, borderWidth);
-      state.frameSettings = collectFrameSettings();
-      renderFrameBuilderState();
-      schedulePersistFrameSettings();
-      setFramePreviewPendingStatus();
-    });
-  });
-  if (elements.framePalette && elements.framePalette.dataset.bound !== "true") {
-    elements.framePalette.dataset.bound = "true";
-    elements.framePalette.addEventListener("change", () => {
-      onFramePaletteChange().catch((error) => {
-        console.error("Frame palette change failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not change palette.";
-      });
-    });
-  }
-  if (elements.framePaletteAddButton && elements.framePaletteAddButton.dataset.bound !== "true") {
-    elements.framePaletteAddButton.dataset.bound = "true";
-    elements.framePaletteAddButton.addEventListener("click", () => {
-      onAddFramePalette().catch((error) => {
-        console.error("Add frame palette failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not save palette.";
-      });
-    });
-  }
-  if (elements.framePaletteLockButton && elements.framePaletteLockButton.dataset.bound !== "true") {
-    elements.framePaletteLockButton.dataset.bound = "true";
-    elements.framePaletteLockButton.addEventListener("click", () => {
-      onLockFramePalette().catch((error) => {
-        console.error("Lock frame palette failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not pin palette.";
-      });
-    });
-  }
-  if (elements.framePatternLockButton && elements.framePatternLockButton.dataset.bound !== "true") {
-    elements.framePatternLockButton.dataset.bound = "true";
-    elements.framePatternLockButton.addEventListener("click", () => {
-      onLockFramePattern().catch((error) => {
-        console.error("Lock frame pattern failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not pin pattern.";
-      });
-    });
-  }
-  if (elements.frameProfile && elements.frameProfile.dataset.bound !== "true") {
-    elements.frameProfile.dataset.bound = "true";
-    elements.frameProfile.addEventListener("change", () => {
-      onFrameProfileChange().catch((error) => {
-        console.error("Frame profile change failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not load profile.";
-      });
-    });
-  }
-  if (elements.frameProfileSaveButton && elements.frameProfileSaveButton.dataset.bound !== "true") {
-    elements.frameProfileSaveButton.dataset.bound = "true";
-    elements.frameProfileSaveButton.addEventListener("click", () => {
-      onSaveFrameProfile().catch((error) => {
-        console.error("Save frame profile failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not save profile.";
-      });
-    });
-  }
-  if (elements.frameProfileLockButton && elements.frameProfileLockButton.dataset.bound !== "true") {
-    elements.frameProfileLockButton.dataset.bound = "true";
-    elements.frameProfileLockButton.addEventListener("click", () => {
-      onLockFrameProfile().catch((error) => {
-        console.error("Lock frame profile failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not pin profile.";
-      });
-    });
-  }
-  if (elements.queueFrameProfile && elements.queueFrameProfile.dataset.bound !== "true") {
-    elements.queueFrameProfile.dataset.bound = "true";
-    elements.queueFrameProfile.addEventListener("change", () => {
-      onSavedFrameProfileSelect("composer").catch((error) => {
-        console.error("Composer saved frame profile change failed", error);
-        setStatusMessage(error?.message || "Could not load saved frame recipe.");
-      });
-    });
-  }
-  if (elements.postEditorFrameProfile && elements.postEditorFrameProfile.dataset.bound !== "true") {
-    elements.postEditorFrameProfile.dataset.bound = "true";
-    elements.postEditorFrameProfile.addEventListener("change", () => {
-      onSavedFrameProfileSelect("editor").catch((error) => {
-        console.error("Editor saved frame profile change failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not load saved frame recipe.";
-      });
-    });
-  }
-  if (elements.frameBackgroundAsset && elements.frameBackgroundAsset.dataset.bound !== "true") {
-    elements.frameBackgroundAsset.dataset.bound = "true";
-    elements.frameBackgroundAsset.addEventListener("change", () => {
-      onFrameGraphicChange("background").catch((error) => {
-        console.error("Background graphic change failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not change background graphic.";
-      });
-    });
-  }
-  if (elements.frameFrameAsset && elements.frameFrameAsset.dataset.bound !== "true") {
-    elements.frameFrameAsset.dataset.bound = "true";
-    elements.frameFrameAsset.addEventListener("change", () => {
-      onFrameGraphicChange("frame").catch((error) => {
-        console.error("Frame overlay change failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not change frame overlay.";
-      });
-    });
-  }
-  if (elements.frameCornerAsset && elements.frameCornerAsset.dataset.bound !== "true") {
-    elements.frameCornerAsset.dataset.bound = "true";
-    elements.frameCornerAsset.addEventListener("change", () => {
-      onFrameGraphicChange("corner").catch((error) => {
-        console.error("Corner icon change failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not change corner icon.";
-      });
-    });
-  }
-  if (elements.frameBackgroundImportButton && elements.frameBackgroundImportButton.dataset.bound !== "true") {
-    elements.frameBackgroundImportButton.dataset.bound = "true";
-    elements.frameBackgroundImportButton.addEventListener("click", () => {
-      onImportFrameGraphics("background").catch((error) => {
-        console.error("Background import failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not import background.";
-      });
-    });
-  }
-  if (elements.frameFrameImportButton && elements.frameFrameImportButton.dataset.bound !== "true") {
-    elements.frameFrameImportButton.dataset.bound = "true";
-    elements.frameFrameImportButton.addEventListener("click", () => {
-      onImportFrameGraphics("frame").catch((error) => {
-        console.error("Frame overlay import failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not import frame overlay.";
-      });
-    });
-  }
-  if (elements.frameCornerImportButton && elements.frameCornerImportButton.dataset.bound !== "true") {
-    elements.frameCornerImportButton.dataset.bound = "true";
-    elements.frameCornerImportButton.addEventListener("click", () => {
-      if (elements.frameIconFileInput) {
-        elements.frameIconFileInput.value = "";
-        elements.frameIconFileInput.click();
-        return;
-      }
-      onImportFrameGraphics("corner").catch((error) => {
-        console.error("Corner icon import failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not import corner icon.";
-      });
-    });
-  }
-  if (elements.frameIconFileInput && elements.frameIconFileInput.dataset.bound !== "true") {
-    elements.frameIconFileInput.dataset.bound = "true";
-    elements.frameIconFileInput.addEventListener("change", () => {
-      onImportIconFromFileInput().catch((error) => {
-        console.error("Corner icon file input import failed", error);
-        elements.frameStatus.textContent = error?.message || "Could not import corner icon.";
-      });
-    });
-  }
-}
 
-bindFrameMakerControls();
 
 async function bootstrap() {
   const rawState = await window.schedulerApi.loadState();
   state.data = normalizeState(rawState);
   state.data.settings.theme = resolveTheme(rawState?.settings?.theme);
-  state.viewMode = state.data.settings.calendarViewMode === "week" ? "week" : "month";
+  state.viewMode = "week";
+  state.data.settings.calendarViewMode = "week";
   if (syncRollingCategorySlots()) {
     await persist();
   }
-  state.selectedDate = toDateKey(new Date());
-  state.visibleDate = state.viewMode === "month" ? startOfMonth(new Date()) : startOfWeek(new Date());
-  if (state.data.scheduleSlots.length > 0) {
-    const firstSlotDate = new Date(state.data.scheduleSlots[0].scheduledAt);
-    state.selectedDate = toDateKey(firstSlotDate);
-    state.visibleDate = state.viewMode === "month" ? startOfMonth(firstSlotDate) : startOfWeek(firstSlotDate);
-  }
+  const today = new Date();
+  state.selectedDate = toDateKey(today);
+  state.visibleDate = startOfWeek(today);
   if (state.data.categories.length > 0) {
-    state.activeCategoryId = state.data.categories[0].id;
+    state.activeCategoryId = orderedCategories()[0]?.id || "";
   }
   state.metrics.selectedPageId = state.data.settings.defaultPageId || state.data.settings.pages[0]?.id || "";
-  await Promise.all([loadFrameMakerResources(), loadCommentFields()]);
+  await loadCommentFields();
   await archiveController.refreshInfo();
   bindEvents();
   syncDefaults();
@@ -1056,13 +541,13 @@ function normalizeState(data) {
       recentEmojis,
       emojiUsage
     },
-    categories: Array.isArray(data?.categories) ? data.categories.map(normalizeCategory) : [],
+    categories: Array.isArray(data?.categories) ? data.categories.map((category, index) => normalizeCategory(category, index)) : [],
     queueItems: Array.isArray(data?.queueItems) ? data.queueItems.map(normalizeQueueItem) : [],
     scheduleSlots: Array.isArray(data?.scheduleSlots) ? data.scheduleSlots.map(normalizeScheduleSlot) : []
   };
 }
 
-function normalizeCategory(category) {
+function normalizeCategory(category, index = 0) {
   const weekdays = Array.isArray(category?.schedule?.weekdays)
     ? category.schedule.weekdays.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value >= 0 && value <= 6)
     : [];
@@ -1072,6 +557,7 @@ function normalizeCategory(category) {
     name: category?.name || "Untitled Category",
     color: category?.color || "#2563eb",
     cue: category?.cue || "Queue",
+    order: Number.isFinite(Number(category?.order)) ? Number(category.order) : index + 1,
     schedule: {
       time: category?.schedule?.time || "07:30",
       weekdays
@@ -1094,10 +580,10 @@ function normalizeQueueItem(item = {}) {
   const type = item?.type || "text";
   const normalizedMedia = normalizeQueueItemMedia({
     type,
-    useFrame: Boolean(item?.useFrame),
+    mediaPaths: item?.mediaPaths,
     mediaPath: item?.mediaPath || "",
+    finalMediaPaths: item?.finalMediaPaths,
     finalMediaPath: item?.finalMediaPath || "",
-    frameSettings: item?.frameSettings || null
   });
   return {
     ...item,
@@ -1154,91 +640,6 @@ function normalizeScheduleSlot(slot = {}) {
   };
 }
 
-function getFrameMakerBridge() {
-  const api = window.schedulerApi || {};
-  const directFrameMakerApi = window.frameMakerApi || {};
-  const directFrameImportApi = window.frameImportApi || {};
-  return {
-    getConfig: directFrameMakerApi.getConfig || api.frameMaker?.getConfig,
-    getPatterns: directFrameMakerApi.getPatterns || api.frameMaker?.getPatterns,
-    getPalettes: directFrameMakerApi.getPalettes || api.frameMaker?.getPalettes,
-    getGraphics: directFrameMakerApi.getGraphics || api.frameMaker?.getGraphics || api.getFrameMakerGraphics,
-    getProfiles: directFrameMakerApi.getProfiles || api.frameMaker?.getProfiles,
-    addPalette: directFrameMakerApi.addPalette || api.frameMaker?.addPalette,
-    lockPalette: directFrameMakerApi.lockPalette || api.frameMaker?.lockPalette,
-    addPattern: directFrameMakerApi.addPattern || api.frameMaker?.addPattern,
-    lockPattern: directFrameMakerApi.lockPattern || api.frameMaker?.lockPattern,
-    setSelectedPalette: directFrameMakerApi.setSelectedPalette || api.frameMaker?.setSelectedPalette,
-    setSelectedPattern: directFrameMakerApi.setSelectedPattern || api.frameMaker?.setSelectedPattern,
-    importGraphics: directFrameImportApi.importGraphics || directFrameMakerApi.importGraphics || api.frameMaker?.importGraphics || api.importFrameGraphics,
-    setSelectedGraphic: directFrameMakerApi.setSelectedGraphic || api.frameMaker?.setSelectedGraphic,
-    setBuilderMode: directFrameMakerApi.setBuilderMode || api.frameMaker?.setBuilderMode,
-    setWorkingSettings: directFrameMakerApi.setWorkingSettings || api.frameMaker?.setWorkingSettings,
-    saveProfile: directFrameMakerApi.saveProfile || api.frameMaker?.saveProfile,
-    setSelectedProfile: directFrameMakerApi.setSelectedProfile || api.frameMaker?.setSelectedProfile,
-    lockProfile: directFrameMakerApi.lockProfile || api.frameMaker?.lockProfile
-  };
-}
-
-function describeFrameMakerBridge() {
-  const api = window.schedulerApi || {};
-  const directFrameMakerApi = window.frameMakerApi || {};
-  const directFrameImportApi = window.frameImportApi || {};
-  const schedulerKeys = Object.keys(api).sort();
-  const frameMakerKeys = Object.keys(directFrameMakerApi).sort();
-  const frameImportKeys = Object.keys(directFrameImportApi).sort();
-  const nestedKeys = Object.keys(api.frameMaker || {}).sort();
-  return `schedulerApi keys: ${schedulerKeys.join(", ") || "(none)"} | frameMakerApi keys: ${frameMakerKeys.join(", ") || "(none)"} | frameImportApi keys: ${frameImportKeys.join(", ") || "(none)"} | schedulerApi.frameMaker keys: ${nestedKeys.join(", ") || "(none)"}`;
-}
-
-function buildSessionFrameAssets(type, mediaResult = {}) {
-  const paths = Array.isArray(mediaResult.paths) && mediaResult.paths.length
-    ? mediaResult.paths
-    : mediaResult.path
-      ? [mediaResult.path]
-      : [];
-  return paths
-    .filter(Boolean)
-    .map((filePath, index) => ({
-      id: `${type}-session-${Date.now()}-${index}`,
-      name: String(filePath).split(/[/\\]/).pop() || `${type}-${index + 1}`,
-      path: filePath,
-      source: "session-import",
-      uploadedAt: new Date().toISOString()
-    }));
-}
-
-async function onImportIconFromFileInput() {
-  const files = Array.from(elements.frameIconFileInput?.files || []);
-  if (!files.length) {
-    elements.frameStatus.textContent = "Import cancelled.";
-    return;
-  }
-  const assets = files
-    .map((file, index) => {
-      const filePath = file.path || "";
-      if (!filePath) {
-        return null;
-      }
-      return {
-        id: `corner-file-${Date.now()}-${index}`,
-        name: file.name || `icon-${index + 1}`,
-        path: filePath,
-        source: "file-input",
-        uploadedAt: new Date().toISOString()
-      };
-    })
-    .filter(Boolean);
-  if (!assets.length) {
-    throw new Error("Selected files did not expose usable local paths.");
-  }
-  state.frameMakerCornerIcons = [...state.frameMakerCornerIcons, ...assets];
-  state.frameSettings.cornerAssetId = assets[0].id;
-  renderFrameGraphicOptions("corner");
-  renderGeneratedFramePreview();
-  elements.frameStatus.textContent = `${assets.length} corner icon${assets.length === 1 ? "" : "s"} imported for this session.`;
-}
-
 function renderArchiveSettingsState() {
   archiveUi.renderSettingsState();
 }
@@ -1293,25 +694,19 @@ function bindEvents() {
   on(elements.postEditorDelete, "click", onDeleteEditedPost);
   on(elements.pickMediaButton, "click", onPickMedia);
   on(elements.openEmojiButton, "click", openEmojiModal);
-  on(elements.openFrameButton, "click", openFrameModal);
-  on(elements.queueUseFrame, "change", onQueueUseFrameChange);
   on(elements.generateCommentButton, "click", onGenerateComment);
   on(elements.postEditorPickMedia, "click", onPickEditorMedia);
   on(elements.postEditorOpenEmoji, "click", openEmojiModal);
-  on(elements.postEditorOpenFrame, "click", openFrameModalForEditor);
   on(elements.postEditorGenerateComment, "click", onGenerateEditorComment);
-  on(elements.previousRange, "click", () => shiftRange(-1));
-  on(elements.nextRange, "click", () => shiftRange(1));
-  on(elements.todayRange, "click", resetRangeToToday);
   bindCalendarControls();
   on(elements.metricsRefreshButton, "click", onRefreshMetrics);
   on(elements.metricsPageSelect, "change", onMetricsPageChange);
   on(elements.metricsRangeSelect, "change", onMetricsRangeChange);
   on(elements.closeQueueDrawer, "click", closeQueueDrawer);
-  bindCalendarControls();
   on(elements.closeEmojiButton, "click", closeEmojiModal);
   on(elements.emojiSearch, "input", onEmojiSearch);
-  bindFrameMakerControls();
+  on(document, "keydown", onGlobalKeyDown);
+
   bindTextFieldTracking();
   renderEmojiGrid();
 }
@@ -1418,6 +813,33 @@ function openEmojiModal() {
 function closeEmojiModal() {
   elements.emojiModal.classList.add("hidden");
   flushPendingScheduleAutoRefresh();
+}
+
+function getEscapeCloseHandler() {
+  const visiblePopups = [
+    [elements.categoryModal, closeCategoryModal],
+    [elements.emojiModal, closeEmojiModal],
+    [elements.postEditorModal, closePostEditor],
+    [elements.composerModal, closeComposerModal],
+    [elements.queueDrawer, closeQueueDrawer],
+    [elements.commentGeneratorModal, closeCommentGeneratorPanel],
+    [elements.settingsModal, closeSettingsModal],
+    [elements.archiveSettingsModal, closeArchiveSettingsModal],
+    [elements.dayDetailModal, closeDayDetailModal]
+  ];
+  return visiblePopups.find(([element]) => isElementVisible(element))?.[1] || null;
+}
+
+function onGlobalKeyDown(event) {
+  if (event.defaultPrevented || event.key !== "Escape" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return;
+  }
+  const closeHandler = getEscapeCloseHandler();
+  if (!closeHandler) {
+    return;
+  }
+  event.preventDefault();
+  closeHandler();
 }
 
 function onEmojiSearch(event) {
@@ -1615,19 +1037,19 @@ function openPostEditor(queueItemId) {
   const category = categoryById(item.categoryId);
   state.editingPostId = item.id;
   state.activeCategoryId = item.categoryId;
-  state.editorFrameSourcePath = item.mediaPath || "";
-  state.editorFramePreviewPath = item.useFrame ? item.finalMediaPath || "" : "";
-  state.editorFrameOutputPath = item.useFrame && item.finalMediaPath && item.finalMediaPath !== item.mediaPath ? item.finalMediaPath : "";
-  state.editorMediaPath = item.finalMediaPath || item.mediaPath || "";
-  state.editorFrameSettings = item.frameSettings || defaultFrameSettings();
-  renderSavedFrameProfileSelectors();
+  state.editorMediaPaths = Array.isArray(item.mediaPaths) && item.mediaPaths.length
+    ? item.mediaPaths.slice()
+    : item.mediaPath
+      ? [item.mediaPath]
+      : [];
+  state.editorMediaPath = state.editorMediaPaths[0] || item.mediaPath || "";
+  state.editorMediaPath = item.finalMediaPath || item.mediaPath || state.editorMediaPaths[0] || "";
   elements.postEditorTitle.textContent = "Edit Post";
   elements.postEditorCategoryBanner.textContent = category
     ? `${category.name} | ${destinationNameForId(category.pageId)}`
     : "Category";
   elements.postEditorType.value = item.type;
   elements.postEditorText.value = item.text || "";
-  elements.postEditorUseFrame.checked = Boolean(item.useFrame);
   elements.postEditorFirstComment.value = item.firstComment || "";
   elements.postEditorType.disabled = false;
   elements.postEditorFirstComment.disabled = false;
@@ -1642,12 +1064,8 @@ function closePostEditor() {
   elements.postEditorType.disabled = false;
   elements.postEditorFirstComment.disabled = false;
   state.editingPostId = "";
+  state.editorMediaPaths = [];
   state.editorMediaPath = "";
-  state.editorFrameSourcePath = "";
-  state.editorFramePreviewPath = "";
-  state.editorFrameOutputPath = "";
-  state.editorFrameSettings = {};
-  renderSavedFrameProfileSelectors();
   flushPendingScheduleAutoRefresh();
 }
 
@@ -1655,9 +1073,6 @@ function syncDefaults() {
   elements.slotRecurringTime.value = "07:30";
   elements.queueType.value = "text";
   elements.queuePosition.value = "bottom";
-  state.frameSettings = defaultFrameSettings();
-  state.editorFrameSettings = defaultFrameSettings();
-  syncFrameControls();
 }
 
 async function persist() {
@@ -1703,11 +1118,11 @@ async function onImportBackup() {
       await persist();
     }
     if (!state.data.categories.some((category) => category.id === state.activeCategoryId)) {
-      state.activeCategoryId = state.data.categories[0]?.id || "";
+      state.activeCategoryId = orderedCategories()[0]?.id || "";
     }
     closePostEditor();
     closeQueueDrawer();
-    await Promise.all([loadFrameMakerResources(), loadCommentFields()]);
+    await loadCommentFields();
     render();
     elements.connectionStatus.textContent = `Backup imported from ${result.path}`;
   } catch (error) {
@@ -1749,6 +1164,7 @@ async function onCategorySubmit(event) {
     name,
     color: elements.categoryColor.value,
     cue: elements.categoryCue.value.trim() || "Queue",
+    order: existing?.order || (Math.max(0, ...state.data.categories.map((category) => Number(category.order) || 0)) + 1),
     schedule: {
       time,
       weekdays
@@ -1816,7 +1232,7 @@ async function deleteCategory(categoryId) {
     }
   }
   if (state.activeCategoryId === categoryId) {
-    state.activeCategoryId = state.data.categories[0]?.id || "";
+    state.activeCategoryId = orderedCategories()[0]?.id || "";
   }
   await persist();
   render();
@@ -1891,41 +1307,33 @@ function closeCategoryModal() {
 }
 
 async function onPickMedia() {
-  state.activeMediaTarget = "composer";
   const result = await window.schedulerApi.pickMedia({});
   if (result.canceled) {
     return;
   }
-  state.frameSourcePath = result.path;
-  state.draftMediaPath = result.path;
-  state.framePreviewPath = "";
-  state.frameOutputPath = "";
-  renderMediaPreview();
-  if (elements.queueUseFrame.checked && isImagePath(result.path)) {
-    await generateFrameForComposer().catch((error) => {
-      setStatusMessage(error?.message || "Frame generation failed.");
-    });
+  const selectedPaths = normalizeSelectedMediaPaths(result.paths || [result.path]);
+  if (!selectedPaths.length) {
+    setStatusMessage("Choose one video or one or more image files.");
+    return;
   }
+  state.draftMediaPaths = selectedPaths;
+  state.draftMediaPath = selectedPaths[0] || "";
+  renderMediaPreview();
 }
 
 async function onPickEditorMedia() {
-  state.activeMediaTarget = "editor";
-  const result = await window.schedulerApi.pickMedia({ archive: getArchiveSettings() });
+  const result = await window.schedulerApi.pickMedia({});
   if (result.canceled) {
     return;
   }
-  state.editorFrameSourcePath = result.path;
-  state.editorMediaPath = result.path;
-  if (result.archiveInfo) {
-    archiveController.syncInfo(result.archiveInfo, true);
-    renderArchivePanel();
+  const selectedPaths = normalizeSelectedMediaPaths(result.paths || [result.path]);
+  if (!selectedPaths.length) {
+    setStatusMessage("Choose one video or one or more image files.");
+    return;
   }
-  state.editorFramePreviewPath = "";
-  state.editorFrameOutputPath = "";
+  state.editorMediaPaths = selectedPaths;
+  state.editorMediaPath = selectedPaths[0] || "";
   renderEditorMediaPreview();
-  if (elements.postEditorUseFrame.checked && isImagePath(result.path)) {
-    openFrameModalForEditor();
-  }
 }
 
 async function onGenerateComment() {
@@ -1957,27 +1365,26 @@ async function onGenerateEditorComment() {
 }
 
 async function archiveDraftMediaForSubmit() {
-  const sourcePath = state.frameSourcePath || state.draftMediaPath;
-  if (!sourcePath) {
-    return "";
+  const sourcePaths = normalizeMediaPathList(
+    state.draftMediaPaths.length ? state.draftMediaPaths : [state.draftMediaPath || state.draftMediaPath]
+  );
+  if (!sourcePaths.length) {
+    return [];
   }
   const archiveSettings = getArchiveSettings();
   if (!archiveSettings.enabled) {
-    return sourcePath;
+    return sourcePaths;
   }
-  const result = await window.schedulerApi.archiveMedia([sourcePath], archiveSettings);
+  const result = await window.schedulerApi.archiveMedia(sourcePaths, archiveSettings);
   if (result.archiveInfo) {
     archiveController.syncInfo(result.archiveInfo, true);
     renderArchivePanel();
   }
-  const archivedPath = result.path || result.paths?.[0] || sourcePath;
-  if (state.frameSourcePath === sourcePath) {
-    state.frameSourcePath = archivedPath;
-  }
-  if (state.draftMediaPath === sourcePath) {
-    state.draftMediaPath = archivedPath;
-  }
-  return archivedPath;
+  const archivedPaths = normalizeMediaPathList(result.paths?.length ? result.paths : [result.path]);
+  state.draftMediaPaths = archivedPaths.length ? archivedPaths : sourcePaths;
+  state.draftMediaPath = state.draftMediaPaths[0] || "";
+  state.draftMediaPath = state.draftMediaPaths[0] || "";
+  return state.draftMediaPaths;
 }
 
 async function onQueueSubmit(event) {
@@ -1992,18 +1399,15 @@ async function onQueueSubmit(event) {
     return;
   }
   try {
-    if (elements.queueUseFrame.checked && isImagePath(state.frameSourcePath || state.draftMediaPath)) {
-      await applyFrameRecipeToTarget("composer");
-    }
-    const archivedMediaPath = await archiveDraftMediaForSubmit();
+    const archivedMediaPaths = await archiveDraftMediaForSubmit();
 
     const existing = state.data.queueItems.find((item) => item.id === state.editingQueueItemId);
     const normalizedMedia = normalizeQueueItemMedia({
       type,
-      useFrame: elements.queueUseFrame.checked,
-      mediaPath: archivedMediaPath || state.frameSourcePath || state.draftMediaPath,
-      finalMediaPath: state.frameOutputPath || state.draftMediaPath,
-      frameSettings: state.frameSettings
+      mediaPaths: archivedMediaPaths,
+      mediaPath: archivedMediaPaths[0] || state.draftMediaPath || state.draftMediaPath,
+      finalMediaPaths: state.draftMediaPath ? [state.draftMediaPath] : archivedMediaPaths,
+      finalMediaPath: state.draftMediaPath || archivedMediaPaths[0] || state.draftMediaPath,
     });
     const payload = {
       id: existing?.id || crypto.randomUUID(),
@@ -2011,10 +1415,10 @@ async function onQueueSubmit(event) {
       categoryId,
       type: normalizedMedia.type,
       text,
+      mediaPaths: normalizedMedia.mediaPaths,
       mediaPath: normalizedMedia.mediaPath,
+      finalMediaPaths: normalizedMedia.finalMediaPaths,
       finalMediaPath: normalizedMedia.finalMediaPath,
-      useFrame: normalizedMedia.useFrame,
-      frameSettings: normalizedMedia.frameSettings,
       firstComment: elements.queueFirstComment.value.trim(),
       status: existing?.status || "queued",
       createdAt: existing?.createdAt || new Date().toISOString(),
@@ -2100,368 +1504,6 @@ function resetRangeToToday() {
   renderScheduler();
 }
 
-function openFrameModal() {
-  state.activeMediaTarget = "composer";
-  generateFrameForComposer().catch((error) => {
-    setStatusMessage(error?.message || "Frame generation failed.");
-  });
-}
-
-function onQueueUseFrameChange() {
-  if (!elements.queueUseFrame.checked) {
-    state.framePreviewPath = "";
-    state.frameOutputPath = "";
-    state.draftMediaPath = state.frameSourcePath || state.draftMediaPath;
-    renderMediaPreview();
-    setStatusMessage("Frame removed. The source image will be used.");
-    return;
-  }
-  if (state.frameSourcePath && isImagePath(state.frameSourcePath)) {
-    generateFrameForComposer().catch((error) => {
-      setStatusMessage(error?.message || "Frame generation failed.");
-    });
-  }
-}
-
-async function generateFrameForComposer() {
-  state.activeMediaTarget = "composer";
-  if (!state.frameSourcePath || !isImagePath(state.frameSourcePath)) {
-    setStatusMessage("Choose an image before generating a frame.");
-    return null;
-  }
-  await ensureFrameProfilesLoaded();
-  const selectedProfileId = elements.queueFrameProfile?.value || state.frameSettings.profileId || "";
-  if (selectedProfileId) {
-    state.frameSettings = settingsFromFrameProfile(selectedProfileId, state.frameSettings);
-  }
-  state.frameSettings = {
-    ...state.frameSettings,
-    recipeShuffleSeed: `${Date.now()}-${Math.random()}`
-  };
-  setStatusMessage("Generating frame...");
-  const result = await applyFrameRecipeToTarget("composer");
-  renderMediaPreview();
-  setStatusMessage(`Frame generated${result?.usedPattern ? ` (${result.usedPattern})` : ""}.`);
-  return result;
-}
-
-async function ensureFrameProfilesLoaded() {
-  if (state.frameMakerProfiles.length > 0) {
-    return;
-  }
-  const frameMaker = getFrameMakerBridge();
-  if (typeof frameMaker.getProfiles === "function") {
-    state.frameMakerProfiles = await frameMaker.getProfiles();
-    renderSavedFrameProfileSelectors();
-  }
-}
-
-function openFrameModalForEditor() {
-  state.activeMediaTarget = "editor";
-  if (!state.editorFrameSourcePath || !isImagePath(state.editorFrameSourcePath)) {
-    elements.frameStatus.textContent = "Choose an image first. Videos and text posts cannot be framed.";
-    return;
-  }
-  state.frameSettings = { ...(state.editorFrameSettings || defaultFrameSettings()) };
-  syncFrameControls();
-  elements.frameModal.classList.remove("hidden");
-}
-
-async function openFrameMakerPanel() {
-  state.activeMediaTarget = "composer";
-  if (
-    state.frameMakerPatterns.length === 0
-    && state.frameMakerPalettes.length === 0
-    && state.frameMakerProfiles.length === 0
-  ) {
-    await loadFrameMakerResources().catch((error) => {
-      console.error("Frame Maker resources failed to load", error);
-    });
-  }
-  state.frameSettings = { ...(state.frameSettings || defaultFrameSettings()) };
-  elements.frameStatus.textContent =
-    "Frame Maker workspace open. Adjust the recipe rails, then click Generate Preview.";
-  syncFrameControls();
-  elements.frameModal.classList.remove("hidden");
-}
-
-function closeFrameModal() {
-  elements.frameModal.classList.add("hidden");
-  flushPendingScheduleAutoRefresh();
-}
-
-async function loadFrameMakerResources() {
-  let frameConfig = null;
-  const frameMaker = getFrameMakerBridge();
-  try {
-    frameConfig = typeof frameMaker.getConfig === "function" ? await frameMaker.getConfig() : null;
-  } catch {}
-  try {
-    state.frameMakerPatterns = typeof frameMaker.getPatterns === "function" ? await frameMaker.getPatterns() : [];
-  } catch {
-    state.frameMakerPatterns = [];
-  }
-  try {
-    state.frameMakerPalettes = typeof frameMaker.getPalettes === "function" ? await frameMaker.getPalettes() : [];
-  } catch {
-    state.frameMakerPalettes = [];
-  }
-  try {
-    state.frameMakerBackgrounds = typeof frameMaker.getGraphics === "function" ? await frameMaker.getGraphics("background") : [];
-  } catch {
-    state.frameMakerBackgrounds = [];
-  }
-  try {
-    state.frameMakerFrames = typeof frameMaker.getGraphics === "function" ? await frameMaker.getGraphics("frame") : [];
-  } catch {
-    state.frameMakerFrames = [];
-  }
-  try {
-    state.frameMakerCornerIcons = typeof frameMaker.getGraphics === "function" ? await frameMaker.getGraphics("corner") : [];
-  } catch {
-    state.frameMakerCornerIcons = [];
-  }
-  try {
-  state.frameMakerProfiles = typeof frameMaker.getProfiles === "function" ? await frameMaker.getProfiles() : [];
-  } catch {
-    state.frameMakerProfiles = [];
-  }
-  if (frameConfig) {
-    const selectedPatternNames = Array.isArray(state.frameSettings.selectedPatternNames) && state.frameSettings.selectedPatternNames.length
-      ? state.frameSettings.selectedPatternNames
-      : Array.isArray(frameConfig.workingSettings?.selectedPatternNames) && frameConfig.workingSettings.selectedPatternNames.length
-        ? frameConfig.workingSettings.selectedPatternNames
-        : [state.frameSettings.pattern_mode || frameConfig.selectedPattern || defaultFrameSettings().pattern_mode];
-    state.frameSettings = {
-      ...defaultFrameSettings(),
-      ...(frameConfig.workingSettings || {}),
-      ...state.frameSettings,
-      builderMode: state.frameSettings.builderMode || frameConfig.builderMode || "basic",
-      selectedPatternNames,
-      pattern_mode: FRAME_PATTERN_ALIASES[selectedPatternNames[0] || state.frameSettings.pattern_mode || frameConfig.selectedPattern] || state.frameSettings.pattern_mode || frameConfig.selectedPattern || defaultFrameSettings().pattern_mode,
-      backgroundAssetId: "",
-      frameAssetId: "",
-      cornerAssetId: state.frameSettings.cornerAssetId || frameConfig.selectedCornerIconId || "",
-      profileId: state.frameSettings.profileId || frameConfig.selectedProfileId || ""
-    };
-  }
-  const patternSelection = resolveFramePatternSelection(state.frameSettings);
-  state.frameSettings.selectedPatternNames = patternSelection.selectedPatternNames;
-  state.frameSettings.pattern_mode = patternSelection.primaryPattern;
-  if (!state.frameSettings.cornerAssetId && state.frameMakerCornerIcons.length) {
-    state.frameSettings.cornerAssetId = state.frameMakerCornerIcons[0].id;
-  }
-  renderFramePatternOptions();
-  renderFramePaletteOptions();
-  renderFrameGraphicOptions("corner");
-  renderFrameProfileOptions();
-  renderFrameBuilderState();
-}
-
-function renderFramePatternOptions() {
-  const patterns = getFramePatternLibrary();
-  const selection = resolveFramePatternSelection(state.frameSettings);
-  if (elements.framePattern) {
-    elements.framePattern.innerHTML = "";
-    patterns.forEach((pattern) => {
-      const option = document.createElement("option");
-      option.value = pattern.name;
-      option.textContent = formatFramePatternLabel(pattern.name, Boolean(pattern.locked));
-      option.title = pattern.description || "";
-      elements.framePattern.appendChild(option);
-    });
-  }
-  if (elements.framePatternGroups) {
-    elements.framePatternGroups.innerHTML = "";
-    FRAME_PATTERN_FAMILIES.forEach((family) => {
-      const familyPatterns = patterns.filter((pattern) => pattern.family === family.key);
-      if (!familyPatterns.length) {
-        return;
-      }
-      const group = document.createElement("section");
-      group.className = "frame-pattern-group";
-      const title = document.createElement("div");
-      title.className = "frame-pattern-group-title";
-      title.textContent = family.label;
-      group.appendChild(title);
-      const buttonGrid = document.createElement("div");
-      buttonGrid.className = "frame-pattern-button-grid";
-      familyPatterns.forEach((pattern) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "frame-pattern-button";
-        button.dataset.framePatternName = pattern.name;
-        button.textContent = formatFramePatternLabel(pattern.name, Boolean(pattern.locked));
-        button.title = pattern.description || "";
-        buttonGrid.appendChild(button);
-      });
-      group.appendChild(buttonGrid);
-      elements.framePatternGroups.appendChild(group);
-    });
-  }
-  state.frameSettings.selectedPatternNames = selection.selectedPatternNames;
-  state.frameSettings.pattern_mode = selection.primaryPattern;
-  syncVisibleFramePatternControls(state.frameSettings);
-}
-
-function renderFramePaletteOptions() {
-  const select = elements.framePalette;
-  if (!select) {
-    return;
-  }
-  select.innerHTML = "";
-  if (state.frameMakerPalettes.length === 0) {
-    const fallback = document.createElement("option");
-    fallback.value = "";
-    fallback.textContent = "Default palette";
-    select.appendChild(fallback);
-  } else {
-    state.frameMakerPalettes.forEach((palette) => {
-      const option = document.createElement("option");
-      option.value = palette.name;
-      option.textContent = palette.locked ? `${palette.name} (Pinned)` : palette.name;
-      select.appendChild(option);
-    });
-  }
-  const paletteValue = state.frameSettings.paletteName || select.options[0]?.value || "";
-  select.value = paletteValue;
-  state.frameSettings.paletteName = paletteValue;
-}
-
-function renderFrameGraphicOptions(type) {
-  const select = type === "background"
-    ? elements.frameBackgroundAsset
-    : type === "frame"
-      ? elements.frameFrameAsset
-      : elements.frameCornerAsset;
-  if (!select) {
-    return;
-  }
-  const items = type === "background"
-    ? state.frameMakerBackgrounds
-    : type === "frame"
-      ? state.frameMakerFrames
-      : state.frameMakerCornerIcons;
-  const selectedKey = type === "background"
-    ? "backgroundAssetId"
-    : type === "frame"
-      ? "frameAssetId"
-      : "cornerAssetId";
-  select.innerHTML = "";
-  const noneOption = document.createElement("option");
-  noneOption.value = "";
-  noneOption.textContent = `No ${type === "corner" ? "corner icon" : type}`;
-  select.appendChild(noneOption);
-  items.forEach((item) => {
-    const option = document.createElement("option");
-    option.value = item.id;
-    option.textContent = item.name;
-    option.title = item.path || "";
-    select.appendChild(option);
-  });
-  select.value = state.frameSettings[selectedKey] || "";
-}
-
-function renderFrameProfileOptions() {
-  const select = elements.frameProfile;
-  if (!select) {
-    return;
-  }
-  select.innerHTML = "";
-  const noneOption = document.createElement("option");
-  noneOption.value = "";
-  noneOption.textContent = "Current working recipe";
-  select.appendChild(noneOption);
-  state.frameMakerProfiles.forEach((profile) => {
-    const option = document.createElement("option");
-    option.value = profile.id;
-    option.textContent = profile.locked ? `${profile.name} (Pinned)` : profile.name;
-    select.appendChild(option);
-  });
-  select.value = state.frameSettings.profileId || "";
-  renderSavedFrameProfileSelectors();
-}
-
-function renderSavedFrameProfileSelectors() {
-  [
-    { select: elements.queueFrameProfile, selectedId: state.frameSettings.profileId || "", placeholder: "No saved frame recipe" },
-    { select: elements.postEditorFrameProfile, selectedId: state.editorFrameSettings?.profileId || "", placeholder: "No saved frame recipe" }
-  ].forEach(({ select, selectedId, placeholder }) => {
-    if (!select) {
-      return;
-    }
-    select.innerHTML = "";
-    const noneOption = document.createElement("option");
-    noneOption.value = "";
-    noneOption.textContent = placeholder;
-    select.appendChild(noneOption);
-    state.frameMakerProfiles.forEach((profile) => {
-      const option = document.createElement("option");
-      option.value = profile.id;
-      option.textContent = profile.locked ? `${profile.name} (Pinned)` : profile.name;
-      select.appendChild(option);
-    });
-    select.value = selectedId || "";
-  });
-}
-
-function frameProfileById(profileId) {
-  return state.frameMakerProfiles.find((entry) => entry.id === profileId) || null;
-}
-
-function settingsFromFrameProfile(profileId, fallbackSettings = {}) {
-  const profile = frameProfileById(profileId);
-  if (!profile) {
-    return {
-      ...defaultFrameSettings(),
-      ...(fallbackSettings || {}),
-      profileId: ""
-    };
-  }
-  return {
-    ...defaultFrameSettings(),
-    ...profile.settings,
-    profileId: profile.id
-  };
-}
-
-function renderFrameBuilderState() {
-  if (elements.frameBuilderHelp) {
-    elements.frameBuilderHelp.textContent = "Build a frame recipe with three linked color slots. Each run picks one of your selected patterns.";
-  }
-  const borderDisabled = (elements.frameBorderMode?.value || state.frameSettings.borderMode) === "none";
-  if (elements.frameBorderToggle) {
-    elements.frameBorderToggle.textContent = borderDisabled ? "Border Off" : "Border On";
-    elements.frameBorderToggle.classList.toggle("is-soft-danger", borderDisabled);
-    elements.frameBorderToggle.classList.toggle("is-soft-enabled", !borderDisabled);
-  }
-}
-
-function schedulePersistFrameSettings() {
-  const frameMaker = getFrameMakerBridge();
-  if (typeof frameMaker.setWorkingSettings !== "function") {
-    return;
-  }
-  if (persistFrameSettingsTimer) {
-    window.clearTimeout(persistFrameSettingsTimer);
-  }
-  persistFrameSettingsTimer = window.setTimeout(() => {
-    persistFrameSettingsTimer = null;
-    const settings = collectFrameSettings();
-    state.frameSettings = settings;
-    frameMaker.setWorkingSettings(settings).catch((error) => {
-      console.error("Persist frame settings failed", error);
-    });
-  }, 200);
-}
-
-function formatFramePatternLabel(name, locked = false) {
-  const normalizedName = FRAME_PATTERN_ALIASES[name] || name;
-  const match = getFramePatternLibrary().find((pattern) => pattern.name === normalizedName);
-  const base = match?.label || normalizedName;
-  return locked ? `${base} (Pinned)` : base;
-}
-
 function normalizeHexColor(value, fallback = "#000000") {
   const raw = String(value || "").trim().replace(/^#/, "");
   if (/^[0-9a-fA-F]{6}$/.test(raw)) {
@@ -2478,1076 +1520,6 @@ function randomHexColor() {
   return `#${bytes.map((value) => value.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
 }
 
-function framePatternUsesGradient(patternName) {
-  const normalizedPattern = FRAME_PATTERN_ALIASES[patternName] || patternName || "";
-  return normalizedPattern === "top-to-bottom-gradient" || normalizedPattern === "side-to-side-gradient";
-}
-
-function resolveExecutedFramePatterns(settings = {}, seedInput = "") {
-  const selection = resolveFramePatternSelection(settings);
-  const random = createFrameRecipeRandom([
-    seedInput,
-    selection.selectedPatternNames.join(",")
-  ].join("|"));
-  return [selection.selectedPatternNames[Math.floor(random() * selection.selectedPatternNames.length)] || selection.primaryPattern];
-}
-
-function createFrameRecipeRandom(seedInput) {
-  let seed = 0;
-  const source = String(seedInput || "omelette-frame-recipe");
-  for (let index = 0; index < source.length; index += 1) {
-    seed = (seed * 31 + source.charCodeAt(index)) >>> 0;
-  }
-  if (seed === 0) {
-    seed = 0x12345678;
-  }
-  return () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 0x100000000;
-  };
-}
-
-function createFrameRecipeShuffleSeed() {
-  if (typeof crypto?.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
-function clampFrameBorderWidth(value, fallback = defaultFrameSettings().border_width) {
-  return Math.max(10, Math.min(25, Number(value) || fallback));
-}
-
-function resolveFrameBackgroundMultiplier(backgroundBand, borderWidth) {
-  const safeBorderWidth = clampFrameBorderWidth(borderWidth);
-  const ratio = Math.max(0, Number(backgroundBand) || 0) / safeBorderWidth;
-  return FRAME_BACKGROUND_BAND_MULTIPLIERS.reduce((closest, candidate) => (
-    Math.abs(candidate - ratio) < Math.abs(closest - ratio) ? candidate : closest
-  ), FRAME_BACKGROUND_BAND_MULTIPLIERS[0]);
-}
-
-function currentFrameBackgroundMultiplier() {
-  const activeButton = elements.frameBackgroundBandOptions.find((button) => button.classList.contains("is-active"));
-  if (activeButton) {
-    return Number(activeButton.dataset.frameBackgroundMultiplier) || FRAME_BACKGROUND_BAND_MULTIPLIERS[0];
-  }
-  return resolveFrameBackgroundMultiplier(state.frameSettings.backgroundBand, state.frameSettings.border_width);
-}
-
-function sanitizeFrameRecipeColors(values = [], fallback = []) {
-  return FRAME_RECIPE_SLOT_NUMBERS.map((_, index) => normalizeHexColor(values[index], fallback[index] || "#000000"));
-}
-
-function resolveLinkedFrameRecipeColors(settings = {}, defaults = defaultFrameSettings()) {
-  const groups = [
-    sanitizeFrameRecipeColors(settings.borderColors, defaults.borderColors),
-    sanitizeFrameRecipeColors(settings.backgroundColors, defaults.backgroundColors),
-    sanitizeFrameRecipeColors(settings.patternColors, defaults.patternColors)
-  ];
-  const uniqueColors = [];
-  groups.flat().forEach((color) => {
-    if (!uniqueColors.includes(color)) {
-      uniqueColors.push(color);
-    }
-  });
-  return FRAME_RECIPE_SLOT_NUMBERS.map((_, index) => uniqueColors[index] || defaults.borderColors[index] || "#000000");
-}
-
-function syncRecipeColorControls(inputs = [], pickers = [], colors = []) {
-  colors.forEach((color, index) => {
-    if (inputs[index]) {
-      inputs[index].value = color;
-    }
-    if (pickers[index]) {
-      pickers[index].value = color;
-    }
-  });
-}
-
-function collectRecipeColors(inputs = [], pickers = [], currentColors = [], fallbackColors = []) {
-  return FRAME_RECIPE_SLOT_NUMBERS.map((_, index) => {
-    const input = inputs[index];
-    const picker = pickers[index];
-    const fallback = currentColors[index] || fallbackColors[index] || "#000000";
-    const nextColor = input?.matches(":focus")
-      ? input.value
-      : picker?.value || input?.value || fallback;
-    return normalizeHexColor(nextColor, fallback);
-  });
-}
-
-function syncFrameBorderWidthLabel(value) {
-  if (elements.frameBorderWidthValue) {
-    elements.frameBorderWidthValue.textContent = `${String(value)} px`;
-  }
-}
-
-function syncFrameBackgroundControls(multiplier, borderWidth) {
-  elements.frameBackgroundBandOptions.forEach((button) => {
-    const buttonMultiplier = Number(button.dataset.frameBackgroundMultiplier) || FRAME_BACKGROUND_BAND_MULTIPLIERS[0];
-    const isActive = buttonMultiplier === multiplier;
-    button.classList.toggle("is-active", isActive);
-    button.setAttribute("aria-pressed", isActive ? "true" : "false");
-  });
-  if (elements.frameBackgroundBandValue) {
-    elements.frameBackgroundBandValue.textContent = `${multiplier}x the border width (${multiplier * borderWidth} px)`;
-  }
-}
-
-function setFramePreviewPendingStatus(message = "Recipe updated. Click Generate Preview to refresh the preview.") {
-  if (elements.frameStatus) {
-    elements.frameStatus.textContent = message;
-  }
-}
-
-function resolvePreviewFrameRecipe(settings = {}) {
-  const defaults = defaultFrameSettings();
-  const borderColors = sanitizeFrameRecipeColors(settings.borderColors, defaults.borderColors);
-  const backgroundColors = sanitizeFrameRecipeColors(settings.backgroundColors, defaults.backgroundColors);
-  const patternColors = sanitizeFrameRecipeColors(settings.patternColors, defaults.patternColors);
-  const seedInput = [
-    settings.pattern_mode,
-    normalizeSelectedFramePatternNames(settings.selectedPatternNames || [settings.pattern_mode]).join(","),
-    settings.borderMode,
-    settings.recipeShuffleSeed,
-    settings.backgroundBand,
-    settings.border_width,
-    settings.patternDensity,
-    borderColors.join(","),
-    backgroundColors.join(","),
-    patternColors.join(",")
-  ].join("|");
-  const random = createFrameRecipeRandom(seedInput);
-  const executedPatterns = resolveExecutedFramePatterns(settings, seedInput);
-  const pickIndex = (indices, colors, usedColors = new Set()) => {
-    const preferred = indices.filter((index) => !usedColors.has(colors[index]));
-    const pool = preferred.length ? preferred : indices;
-    return pool[Math.floor(random() * pool.length)];
-  };
-  const indices = [0, 1, 2];
-  const borderIndex = pickIndex(indices, borderColors);
-  const usedColors = new Set([borderColors[borderIndex]]);
-  const backgroundIndex = pickIndex(indices.filter((index) => index !== borderIndex), backgroundColors, usedColors);
-  usedColors.add(backgroundColors[backgroundIndex]);
-  const patternIndex = pickIndex(indices.filter((index) => index !== borderIndex && index !== backgroundIndex), patternColors, usedColors);
-  const usesGradient = executedPatterns.some((patternName) => framePatternUsesGradient(patternName));
-  return {
-    executedPatterns,
-    backgroundColor: backgroundColors[backgroundIndex],
-    borderColor: borderColors[borderIndex],
-    patternColor: patternColors[patternIndex],
-    patternGradientColor: usesGradient ? backgroundColors[backgroundIndex] : patternColors[patternIndex]
-  };
-}
-
-function backgroundBandPixels(value) {
-  return Math.max(0, Math.min(125, Number(value) || 0));
-}
-
-function drawPatternOverlay(context, width, height, pattern, patternColor, density = 52) {
-  const normalizedPattern = FRAME_PATTERN_ALIASES[pattern] || pattern || "circles";
-  context.fillStyle = patternColor;
-  context.strokeStyle = patternColor;
-  const normalizedDensity = Math.max(10, Math.min(100, Number(density) || 52));
-  const spacing = Math.max(14, 62 - normalizedDensity * 0.42);
-  const size = Math.max(8, 30 - normalizedDensity * 0.18);
-  if (normalizedPattern === "horizontal-stripes") {
-    const stripeHeight = Math.max(8, 34 - normalizedDensity * 0.22);
-    for (let y = 0; y < height; y += stripeHeight * 2) {
-      context.fillRect(0, y, width, stripeHeight);
-    }
-    return;
-  }
-  if (normalizedPattern === "vertical-stripes") {
-    const stripeWidth = Math.max(8, 34 - normalizedDensity * 0.22);
-    for (let x = 0; x < width; x += stripeWidth * 2) {
-      context.fillRect(x, 0, stripeWidth, height);
-    }
-    return;
-  }
-  if (normalizedPattern === "diagonal-stripes") {
-    const stripeWidth = Math.max(10, 30 - normalizedDensity * 0.16);
-    context.save();
-    context.translate(width / 2, height / 2);
-    context.rotate(-Math.PI / 4);
-    for (let x = -width - height; x < width + height; x += stripeWidth * 2) {
-      context.fillRect(x, -height * 1.5, stripeWidth, height * 3);
-    }
-    context.restore();
-    return;
-  }
-  if (normalizedPattern === "cross-lines") {
-    const lineGap = Math.max(14, 54 - normalizedDensity * 0.36);
-    const lineWidth = Math.max(1, 5 - normalizedDensity * 0.03);
-    context.lineWidth = lineWidth;
-    context.beginPath();
-    for (let y = 0; y <= height; y += lineGap) {
-      context.moveTo(0, y);
-      context.lineTo(width, y);
-    }
-    for (let x = 0; x <= width; x += lineGap) {
-      context.moveTo(x, 0);
-      context.lineTo(x, height);
-    }
-    context.stroke();
-    return;
-  }
-  if (normalizedPattern === "checkerboard") {
-    const tileSize = Math.max(16, 46 - normalizedDensity * 0.22);
-    for (let row = 0; row < height / tileSize + 1; row += 1) {
-      for (let column = row % 2; column < width / tileSize + 1; column += 2) {
-        context.fillRect(column * tileSize, row * tileSize, tileSize, tileSize);
-      }
-    }
-    return;
-  }
-  if (normalizedPattern === "lattice") {
-    const tile = Math.max(20, 56 - normalizedDensity * 0.26);
-    context.lineWidth = Math.max(2, 7 - normalizedDensity * 0.04);
-    for (let y = -tile; y < height + tile * 2; y += tile * 2) {
-      for (let x = -tile; x < width + tile * 2; x += tile * 2) {
-        context.beginPath();
-        context.moveTo(x + tile, y);
-        context.lineTo(x + tile * 2, y + tile);
-        context.lineTo(x + tile, y + tile * 2);
-        context.lineTo(x, y + tile);
-        context.closePath();
-        context.stroke();
-      }
-    }
-    return;
-  }
-  if (normalizedPattern === "hexagons") {
-    const tile = Math.max(18, 42 - normalizedDensity * 0.18);
-    const hexWidth = tile * 1.7;
-    const hexHeight = tile * 1.5;
-    context.lineWidth = Math.max(2, 6 - normalizedDensity * 0.03);
-    for (let row = 0; row < height / hexHeight + 2; row += 1) {
-      const offset = row % 2 === 0 ? 0 : hexWidth / 2;
-      for (let x = -hexWidth; x < width + hexWidth; x += hexWidth) {
-        const centerX = x + offset;
-        const centerY = row * hexHeight;
-        context.beginPath();
-        context.moveTo(centerX - hexWidth * 0.25, centerY - hexHeight * 0.5);
-        context.lineTo(centerX + hexWidth * 0.25, centerY - hexHeight * 0.5);
-        context.lineTo(centerX + hexWidth * 0.5, centerY);
-        context.lineTo(centerX + hexWidth * 0.25, centerY + hexHeight * 0.5);
-        context.lineTo(centerX - hexWidth * 0.25, centerY + hexHeight * 0.5);
-        context.lineTo(centerX - hexWidth * 0.5, centerY);
-        context.closePath();
-        context.stroke();
-      }
-    }
-    return;
-  }
-  if (normalizedPattern === "chevrons") {
-    const step = Math.max(24, 72 - normalizedDensity * 0.34);
-    const amplitude = Math.max(10, step * 0.32);
-    context.lineWidth = Math.max(3, 8 - normalizedDensity * 0.04);
-    for (let y = -step; y <= height + step; y += step) {
-      context.beginPath();
-      for (let x = -step; x <= width + step; x += step) {
-        if (x === -step) {
-          context.moveTo(x, y);
-        }
-        context.lineTo(x + step / 2, y + amplitude);
-        context.lineTo(x + step, y);
-      }
-      context.stroke();
-    }
-    return;
-  }
-  if (normalizedPattern === "sunburst") {
-    const cx = width / 2;
-    const cy = height / 2;
-    const spokeCount = Math.max(14, Math.round(normalizedDensity / 3));
-    context.save();
-    context.translate(cx, cy);
-    for (let spoke = 0; spoke < spokeCount; spoke += 1) {
-      const startAngle = (Math.PI * 2 * spoke) / spokeCount;
-      const endAngle = startAngle + Math.PI / spokeCount;
-      context.globalAlpha = 0.1 + (spoke % 2) * 0.08;
-      context.beginPath();
-      context.moveTo(0, 0);
-      context.arc(0, 0, Math.max(width, height), startAngle, endAngle);
-      context.closePath();
-      context.fill();
-    }
-    context.restore();
-    context.globalAlpha = 1;
-    return;
-  }
-  if (normalizedPattern === "concentric-rings") {
-    const cx = width / 2;
-    const cy = height / 2;
-    const ringGap = Math.max(18, 66 - normalizedDensity * 0.3);
-    context.save();
-    context.lineWidth = Math.max(8, 22 - normalizedDensity * 0.12);
-    for (let radius = ringGap; radius < Math.max(width, height); radius += ringGap) {
-      context.globalAlpha = Math.max(0.12, 0.4 - radius / Math.max(width, height) * 0.25);
-      context.beginPath();
-      context.arc(cx, cy, radius, 0, Math.PI * 2);
-      context.stroke();
-    }
-    context.restore();
-    context.globalAlpha = 1;
-    return;
-  }
-  if (normalizedPattern === "speckles") {
-    const count = Math.max(90, normalizedDensity * 7);
-    const dotSize = Math.max(2, 7 - normalizedDensity * 0.03);
-    for (let index = 0; index < count; index += 1) {
-      const x = ((index * 47) % 1000) / 1000 * width;
-      const y = ((index * 91) % 1000) / 1000 * height;
-      const radius = dotSize * (0.35 + ((index * 17) % 100) / 100);
-      context.globalAlpha = 0.18 + (((index * 13) % 100) / 100) * 0.42;
-      context.beginPath();
-      context.arc(x, y, radius, 0, Math.PI * 2);
-      context.fill();
-    }
-    context.globalAlpha = 1;
-    return;
-  }
-  if (normalizedPattern === "woven-dash") {
-    const gap = Math.max(20, 58 - normalizedDensity * 0.34);
-    const dash = Math.max(10, 26 - normalizedDensity * 0.12);
-    context.lineCap = "round";
-    context.lineWidth = Math.max(2, 7 - normalizedDensity * 0.04);
-    for (let y = gap / 2; y < height + gap; y += gap) {
-      for (let x = gap / 2; x < width + gap; x += gap) {
-        context.beginPath();
-        context.moveTo(x - dash / 2, y);
-        context.lineTo(x + dash / 2, y);
-        context.stroke();
-        context.beginPath();
-        context.moveTo(x, y - dash / 2);
-        context.lineTo(x, y + dash / 2);
-        context.stroke();
-      }
-    }
-    return;
-  }
-  if (normalizedPattern === "confetti") {
-    const count = Math.max(50, normalizedDensity * 2);
-    for (let index = 0; index < count; index += 1) {
-      const x = ((index * 47) % 1000) / 1000 * width;
-      const y = ((index * 89) % 1000) / 1000 * height;
-      const bitWidth = Math.max(3, 8 - normalizedDensity * 0.02 + (index % 3));
-      const bitHeight = Math.max(6, 12 - normalizedDensity * 0.04 + (index % 4));
-      context.save();
-      context.globalAlpha = 0.26 + ((index % 4) * 0.14);
-      context.translate(x, y);
-      context.rotate(((index * 31) % 360) * Math.PI / 180);
-      context.fillRect(-bitWidth / 2, -bitHeight / 2, bitWidth, bitHeight);
-      context.restore();
-    }
-    context.globalAlpha = 1;
-    return;
-  }
-  if (normalizedPattern === "zig-zag") {
-    const step = Math.max(18, 54 - normalizedDensity * 0.24);
-    const amplitude = Math.max(8, step * 0.34);
-    context.lineWidth = Math.max(2, 6 - normalizedDensity * 0.03);
-    for (let y = 0; y < height + step; y += step) {
-      context.beginPath();
-      for (let x = -step; x <= width + step * 2; x += step) {
-        if (x === -step) {
-          context.moveTo(x, y + step);
-        }
-        context.lineTo(x + step * 0.5, y + step - amplitude);
-        context.lineTo(x + step, y + step);
-      }
-      context.stroke();
-    }
-    return;
-  }
-  if (normalizedPattern === "wave-lines") {
-    const step = Math.max(20, 64 - normalizedDensity * 0.28);
-    const amplitude = Math.max(6, step * 0.22);
-    context.lineWidth = Math.max(2, 6 - normalizedDensity * 0.03);
-    for (let y = step / 2; y < height + step; y += step) {
-      context.beginPath();
-      context.moveTo(0, y);
-      for (let x = 0; x < width + step * 2; x += step * 2) {
-        context.bezierCurveTo(
-          x + step * 0.4,
-          y - amplitude,
-          x + step * 0.9,
-          y - amplitude,
-          x + step,
-          y
-        );
-        context.bezierCurveTo(
-          x + step * 1.4,
-          y + amplitude,
-          x + step * 1.9,
-          y + amplitude,
-          x + step * 2,
-          y
-        );
-      }
-      context.stroke();
-    }
-    return;
-  }
-  for (let y = spacing / 2; y < height + spacing; y += spacing) {
-    for (let x = spacing / 2; x < width + spacing; x += spacing) {
-      if (normalizedPattern === "grid-dots") {
-        context.beginPath();
-        context.arc(x, y, size / 2.3, 0, Math.PI * 2);
-        context.fill();
-        context.globalAlpha = 0.65;
-        context.beginPath();
-        context.arc(x + spacing / 2, y + spacing / 2, size / 3.2, 0, Math.PI * 2);
-        context.fill();
-        context.globalAlpha = 1;
-      } else if (normalizedPattern === "squares") {
-        context.fillRect(x - size / 2, y - size / 2, size, size);
-      } else if (normalizedPattern === "triangles") {
-        context.beginPath();
-        context.moveTo(x, y - size / 1.1);
-        context.lineTo(x - size / 1.1, y + size / 1.1);
-        context.lineTo(x + size / 1.1, y + size / 1.1);
-        context.closePath();
-        context.fill();
-      } else if (normalizedPattern === "diamonds") {
-        drawDiamond(context, x, y, size / 1.35);
-      } else if (normalizedPattern === "plus-signs") {
-        const arm = size * 0.24;
-        const stem = size * 0.78;
-        context.fillRect(x - arm / 2, y - stem / 2, arm, stem);
-        context.fillRect(x - stem / 2, y - arm / 2, stem, arm);
-      } else if (normalizedPattern === "hearts") {
-        drawHeart(context, x, y - size * 0.4, size * 0.7);
-      } else if (normalizedPattern === "stars") {
-        drawStar(context, x, y, size * 0.52, size * 0.24);
-      } else if (normalizedPattern === "scallops") {
-        context.beginPath();
-        context.arc(x, y, size * 0.48, Math.PI, 0, false);
-        context.stroke();
-      } else {
-        context.beginPath();
-        context.arc(x, y, size / 2, 0, Math.PI * 2);
-        context.fill();
-      }
-    }
-  }
-}
-
-function drawGradientOverlay(context, width, height, pattern, primaryColor, secondaryColor) {
-  const normalizedPattern = FRAME_PATTERN_ALIASES[pattern] || pattern || "";
-  if (!framePatternUsesGradient(normalizedPattern)) {
-    return false;
-  }
-  const gradient = normalizedPattern === "side-to-side-gradient"
-    ? context.createLinearGradient(0, 0, width, 0)
-    : context.createLinearGradient(0, 0, 0, height);
-  gradient.addColorStop(0, primaryColor);
-  gradient.addColorStop(1, secondaryColor);
-  context.fillStyle = gradient;
-  context.fillRect(0, 0, width, height);
-  return true;
-}
-
-function drawFramePatternExecution(context, width, height, patterns = [], patternColor, patternGradientColor, density = 52) {
-  patterns.forEach((patternName) => {
-    if (!drawGradientOverlay(context, width, height, patternName, patternColor, patternGradientColor)) {
-      drawPatternOverlay(context, width, height, patternName, patternColor, density);
-    }
-  });
-}
-
-async function renderGeneratedFramePreview() {
-  if (!elements.framePreview) {
-    return;
-  }
-  const settings = collectFrameSettings();
-  state.frameSettings = { ...state.frameSettings, ...settings };
-  syncFrameBorderWidthLabel(settings.border_width);
-  renderFrameBuilderState();
-  const recipeExecution = resolvePreviewFrameRecipe(settings);
-  const canvas = document.createElement("canvas");
-  const width = 760;
-  const height = 960;
-  canvas.width = width;
-  canvas.height = height;
-  canvas.className = "frame-preview-canvas";
-  const context = canvas.getContext("2d");
-  const backgroundBand = backgroundBandPixels(settings.backgroundBand);
-  const borderThickness = settings.borderMode === "none" ? 0 : clampFrameBorderWidth(settings.border_width, 24);
-  const baseWidth = 310;
-  const baseHeight = 500;
-  const outerWidth = baseWidth + (backgroundBand + borderThickness) * 2;
-  const outerHeight = baseHeight + (backgroundBand + borderThickness) * 2;
-  const previewScale = Math.min((width - 80) / outerWidth, (height - 80) / outerHeight, 1);
-  const scaledOuterWidth = outerWidth * previewScale;
-  const scaledOuterHeight = outerHeight * previewScale;
-  const scaledBackgroundBand = backgroundBand * previewScale;
-  const scaledBorderThickness = borderThickness * previewScale;
-  const outerX = (width - scaledOuterWidth) / 2;
-  const outerY = (height - scaledOuterHeight) / 2;
-  const borderX = outerX + scaledBackgroundBand;
-  const borderY = outerY + scaledBackgroundBand;
-  const borderWidth = scaledOuterWidth - scaledBackgroundBand * 2;
-  const borderHeight = scaledOuterHeight - scaledBackgroundBand * 2;
-  const imageX = borderX + scaledBorderThickness;
-  const imageY = borderY + scaledBorderThickness;
-  const imageWidth = borderWidth - scaledBorderThickness * 2;
-  const imageHeight = borderHeight - scaledBorderThickness * 2;
-
-  context.clearRect(0, 0, width, height);
-  context.fillStyle = "#FFFFFF";
-  context.fillRect(0, 0, width, height);
-
-  if (backgroundBand > 0) {
-    context.fillStyle = recipeExecution.backgroundColor;
-    context.fillRect(outerX, outerY, scaledOuterWidth, scaledOuterHeight);
-    context.save();
-    context.beginPath();
-    context.rect(outerX, outerY, scaledOuterWidth, scaledOuterHeight);
-    context.clip();
-    drawFramePatternExecution(
-      context,
-      width,
-      height,
-      recipeExecution.executedPatterns,
-      recipeExecution.patternColor,
-      recipeExecution.patternGradientColor,
-      settings.patternDensity
-    );
-    context.clearRect(borderX, borderY, borderWidth, borderHeight);
-    context.fillStyle = recipeExecution.backgroundColor;
-    context.fillRect(outerX, outerY, scaledOuterWidth, scaledOuterHeight);
-    context.beginPath();
-    context.rect(outerX, outerY, scaledOuterWidth, scaledOuterHeight);
-    context.clip();
-    drawFramePatternExecution(
-      context,
-      width,
-      height,
-      recipeExecution.executedPatterns,
-      recipeExecution.patternColor,
-      recipeExecution.patternGradientColor,
-      settings.patternDensity
-    );
-    context.clearRect(borderX, borderY, borderWidth, borderHeight);
-    context.restore();
-  }
-
-  if (borderThickness > 0) {
-    context.fillStyle = recipeExecution.borderColor;
-    context.fillRect(borderX, borderY, borderWidth, borderHeight);
-  }
-
-  context.fillStyle = "#FFFFFF";
-  context.fillRect(imageX, imageY, imageWidth, imageHeight);
-  context.strokeStyle = "rgba(15, 23, 42, 0.12)";
-  context.lineWidth = 2;
-  context.strokeRect(imageX, imageY, imageWidth, imageHeight);
-  context.fillStyle = "#CBD5E1";
-  context.font = "600 20px Segoe UI";
-  context.textAlign = "center";
-  context.fillText("Preview Base Image", width / 2, height / 2);
-
-  const iconAsset = state.frameMakerCornerIcons.find((entry) => entry.id === settings.cornerAssetId);
-  if (iconAsset?.path) {
-    const iconImage = new Image();
-    iconImage.src = toFileUrl(iconAsset.path);
-    await new Promise((resolve) => {
-      iconImage.onload = resolve;
-      iconImage.onerror = resolve;
-    });
-    if (iconImage.complete && iconImage.naturalWidth > 0) {
-      const baseUnit = Math.min(imageWidth, imageHeight);
-      let iconSize = Math.max(28, baseUnit * ((Number(settings.iconScalePercent) || 34) / 100));
-      if (settings.iconPlacement === "all-out" && backgroundBand > 0) {
-        iconSize = Math.min(iconSize, Math.max(24, scaledBackgroundBand * 1.35));
-      }
-      if ((settings.iconPlacement === "half-overlap" || settings.iconPlacement === "all-out") && backgroundBand === 0) {
-        settings.iconPlacement = "all-in";
-      }
-      const imageRight = imageX + imageWidth;
-      const imageBottom = imageY + imageHeight;
-      const outerRight = outerX + scaledOuterWidth;
-      const outerBottom = outerY + scaledOuterHeight;
-      let iconX = imageX;
-      let iconY = imageY;
-      if (settings.iconPlacement === "half-overlap") {
-        if (settings.iconCorner.includes("right")) {
-          iconX = imageRight - iconSize / 2;
-        } else {
-          iconX = imageX - iconSize / 2;
-        }
-        if (settings.iconCorner.includes("bottom")) {
-          iconY = imageBottom - iconSize / 2;
-        } else {
-          iconY = imageY - iconSize / 2;
-        }
-      } else if (settings.iconPlacement === "all-out") {
-        if (settings.iconCorner.includes("right")) {
-          iconX = outerRight - iconSize;
-        } else {
-          iconX = outerX;
-        }
-        if (settings.iconCorner.includes("bottom")) {
-          iconY = outerBottom - iconSize;
-        } else {
-          iconY = outerY;
-        }
-      } else {
-        if (settings.iconCorner.includes("right")) {
-          iconX = imageRight - iconSize;
-        } else {
-          iconX = imageX;
-        }
-        if (settings.iconCorner.includes("bottom")) {
-          iconY = imageBottom - iconSize;
-        } else {
-          iconY = imageY;
-        }
-      }
-      context.save();
-      context.globalAlpha = Math.max(0, Math.min(1, (Number(settings.iconOpacityPercent) || 100) / 100));
-      context.drawImage(iconImage, iconX, iconY, iconSize, iconSize);
-      context.restore();
-    }
-  }
-
-  elements.framePreview.innerHTML = "";
-  elements.framePreview.appendChild(canvas);
-}
-
-async function onFramePatternChange(nextPatternName = "") {
-  const patternName = FRAME_PATTERN_ALIASES[nextPatternName] || nextPatternName || elements.framePattern.value;
-  const selection = resolveFramePatternSelection(state.frameSettings);
-  if (!patternName) {
-    syncVisibleFramePatternControls(state.frameSettings);
-    return;
-  }
-  const isSelected = selection.selectedPatternNames.includes(patternName);
-  const selectedPatternNames = isSelected
-    ? (selection.selectedPatternNames.length > 1
-        ? selection.selectedPatternNames.filter((name) => name !== patternName)
-        : selection.selectedPatternNames)
-    : [...selection.selectedPatternNames, patternName];
-  state.frameSettings.selectedPatternNames = normalizeSelectedFramePatternNames(
-    selectedPatternNames,
-    selection.patterns,
-    selection.primaryPattern
-  );
-  state.frameSettings.pattern_mode = state.frameSettings.selectedPatternNames[0];
-  syncVisibleFramePatternControls(state.frameSettings);
-  renderFrameBuilderState();
-  schedulePersistFrameSettings();
-  setFramePreviewPendingStatus("Pattern selection updated. Click Generate Preview to refresh the preview.");
-  try {
-    const frameMaker = getFrameMakerBridge();
-    if (typeof frameMaker.setSelectedPattern !== "function") {
-      throw new Error("Frame Maker pattern selection is not available in this build.");
-    }
-    await frameMaker.setSelectedPattern(state.frameSettings.pattern_mode);
-  } catch (error) {
-    console.error(error);
-    elements.frameStatus.textContent = error.message || "Unable to update pattern selection.";
-  }
-}
-
-async function onFrameBuilderModeChange() {
-  const builderMode = elements.frameBuilderMode.value === "advanced" ? "advanced" : "basic";
-  state.frameSettings.builderMode = builderMode;
-  renderFrameBuilderState();
-  schedulePersistFrameSettings();
-  try {
-    const frameMaker = getFrameMakerBridge();
-    if (typeof frameMaker.setBuilderMode !== "function") {
-      throw new Error("Frame Maker builder mode is not available in this build.");
-    }
-    await frameMaker.setBuilderMode(builderMode);
-    elements.frameStatus.textContent = builderMode === "advanced"
-      ? "Advanced Frame Maker tools enabled."
-      : "Basic Frame Maker tools enabled.";
-  } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not change Frame Maker mode.";
-  }
-}
-
-async function onResetFrameSettings() {
-  state.frameSettings = defaultFrameSettings();
-  syncFrameControls();
-  schedulePersistFrameSettings();
-  elements.frameStatus.textContent = "Frame recipe reset to the first-load defaults.";
-}
-
-async function onRandomizeFrame() {
-  const patterns = getFramePatternLibrary();
-  const randomCorners = ["", ...state.frameMakerCornerIcons.map((entry) => entry.id)];
-  const pick = (items) => items[Math.floor(Math.random() * items.length)] || "";
-  const shuffledPatternNames = patterns
-    .map((pattern) => pattern.name)
-    .sort(() => Math.random() - 0.5);
-  const selectedPatternNames = shuffledPatternNames.slice(0, Math.max(1, Math.min(3, Math.floor(Math.random() * 3) + 1)));
-  const primaryPattern = selectedPatternNames[0] || defaultFrameSettings().pattern_mode;
-  const linkedColors = FRAME_RECIPE_SLOT_NUMBERS.map(() => randomHexColor());
-  const borderWidth = Math.floor(Math.random() * 16) + 10;
-  const backgroundMultiplier = pick(FRAME_BACKGROUND_BAND_MULTIPLIERS);
-  state.frameSettings = {
-    ...defaultFrameSettings(),
-    selectedPatternNames,
-    pattern_mode: primaryPattern,
-    backgroundBand: borderWidth * backgroundMultiplier,
-    borderMode: Math.random() < 0.2 ? "none" : "custom",
-    border_width: borderWidth,
-    borderColors: linkedColors.slice(),
-    backgroundColors: linkedColors.slice(),
-    patternColors: linkedColors.slice(),
-    patternDensity: Math.floor(Math.random() * 91) + 10,
-    backgroundAssetId: "",
-    frameAssetId: "",
-    cornerAssetId: pick(randomCorners),
-    iconCorner: pick(["top-left", "top-right", "bottom-left", "bottom-right"]),
-    iconPlacement: pick(["all-in", "half-overlap", "all-out"]),
-    iconScalePercent: Math.floor(Math.random() * 91) + 10,
-    iconOpacityPercent: Math.floor(Math.random() * 101),
-    profileId: ""
-  };
-  syncFrameControls();
-  schedulePersistFrameSettings();
-  elements.frameStatus.textContent = "Random frame recipe generated from the available options.";
-}
-
-async function onFramePaletteChange() {
-  const paletteName = elements.framePalette.value;
-  state.frameSettings.paletteName = paletteName;
-  state.frameSettings.palette_name = paletteName;
-  renderGeneratedFramePreview();
-  schedulePersistFrameSettings();
-  if (!paletteName) {
-    return;
-  }
-  try {
-    const frameMaker = getFrameMakerBridge();
-    if (typeof frameMaker.setSelectedPalette !== "function") {
-      throw new Error("Frame Maker palette selection is not available in this build.");
-    }
-    await frameMaker.setSelectedPalette(paletteName);
-  } catch (error) {
-    console.error(error);
-    elements.frameStatus.textContent = error.message || "Unable to select palette.";
-  }
-}
-
-async function onAddFramePalette() {
-  const name = elements.framePaletteName.value.trim();
-  const colors = (elements.framePaletteColors.value || "")
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-  if (!name || !colors.length) {
-    return;
-  }
-  try {
-    const frameMaker = getFrameMakerBridge();
-    if (typeof frameMaker.addPalette !== "function" || typeof frameMaker.getPalettes !== "function") {
-      throw new Error("Frame Maker palette editing is not available in this build.");
-    }
-    await frameMaker.addPalette(name, colors);
-    state.frameMakerPalettes = await frameMaker.getPalettes();
-    state.frameSettings.paletteName = name;
-    elements.framePaletteName.value = "";
-    elements.framePaletteColors.value = "";
-    renderFramePaletteOptions();
-    elements.framePalette.value = name;
-  } catch (error) {
-    console.error(error);
-    elements.frameStatus.textContent = error.message || "Could not save palette.";
-  }
-}
-
-async function onLockFramePalette() {
-  const paletteName = elements.framePalette.value;
-  if (!paletteName) {
-    return;
-  }
-  try {
-    const frameMaker = getFrameMakerBridge();
-    if (typeof frameMaker.lockPalette !== "function" || typeof frameMaker.getPalettes !== "function") {
-      throw new Error("Frame Maker palette pinning is not available in this build.");
-    }
-    await frameMaker.lockPalette(paletteName);
-    state.frameMakerPalettes = await frameMaker.getPalettes();
-    renderFramePaletteOptions();
-    elements.framePalette.value = paletteName;
-    elements.frameStatus.textContent = `Pinned palette ${paletteName}.`;
-  } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not pin palette.";
-  }
-}
-
-async function onLockFramePattern() {
-  const patternName = elements.framePattern.value;
-  if (!patternName) {
-    return;
-  }
-  try {
-    const frameMaker = getFrameMakerBridge();
-    if (typeof frameMaker.lockPattern !== "function" || typeof frameMaker.getPatterns !== "function") {
-      throw new Error("Frame Maker pattern pinning is not available in this build.");
-    }
-    await frameMaker.lockPattern(patternName);
-    state.frameMakerPatterns = await frameMaker.getPatterns();
-    renderFramePatternOptions();
-    elements.framePattern.value = patternName;
-    elements.frameStatus.textContent = `Pinned pattern ${patternName}.`;
-  } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not pin pattern.";
-  }
-}
-
-async function onImportFrameGraphics(type) {
-  try {
-    elements.frameStatus.textContent = `Importing ${type === "corner" ? "corner icon" : type} graphic...`;
-    const frameMaker = getFrameMakerBridge();
-    let importedAssets = [];
-    if (typeof frameMaker.importGraphics === "function") {
-      const result = await frameMaker.importGraphics(type);
-      if (result?.canceled) {
-        elements.frameStatus.textContent = "Import cancelled.";
-        return;
-      }
-      importedAssets = Array.isArray(result.assets) ? result.assets : [];
-    } else if (typeof window.schedulerApi?.pickMedia === "function") {
-      const result = await window.schedulerApi.pickMedia({});
-      if (result?.canceled) {
-        elements.frameStatus.textContent = "Import cancelled.";
-        return;
-      }
-      importedAssets = buildSessionFrameAssets(type, result);
-    } else {
-      throw new Error(`Frame Maker graphic importing is not available in this build. ${describeFrameMakerBridge()}`);
-    }
-    if (type === "background") {
-      state.frameMakerBackgrounds = [...state.frameMakerBackgrounds, ...importedAssets];
-      state.frameSettings.backgroundAssetId = importedAssets[0]?.id || state.frameSettings.backgroundAssetId || "";
-    } else if (type === "frame") {
-      state.frameMakerFrames = [...state.frameMakerFrames, ...importedAssets];
-      state.frameSettings.frameAssetId = importedAssets[0]?.id || state.frameSettings.frameAssetId || "";
-    } else {
-      state.frameMakerCornerIcons = [...state.frameMakerCornerIcons, ...importedAssets];
-      state.frameSettings.cornerAssetId = importedAssets[0]?.id || state.frameSettings.cornerAssetId || "";
-    }
-    renderFrameGraphicOptions(type);
-    elements.frameStatus.textContent = `${importedAssets.length} ${type === "corner" ? "corner icon" : type} asset${importedAssets.length === 1 ? "" : "s"} imported${typeof frameMaker.importGraphics === "function" ? "." : " for this session."}`;
-    renderGeneratedFramePreview();
-    schedulePersistFrameSettings();
-  } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not import graphic.";
-  }
-}
-
-async function onFrameGraphicChange(type) {
-  const select = type === "background"
-    ? elements.frameBackgroundAsset
-    : type === "frame"
-      ? elements.frameFrameAsset
-      : elements.frameCornerAsset;
-  const selectedId = select?.value || "";
-  const selectedKey = type === "background"
-    ? "backgroundAssetId"
-    : type === "frame"
-      ? "frameAssetId"
-      : "cornerAssetId";
-  state.frameSettings[selectedKey] = selectedId;
-  try {
-    const frameMaker = getFrameMakerBridge();
-    if (typeof frameMaker.setSelectedGraphic !== "function") {
-      throw new Error("Frame Maker graphic selection is not available in this build.");
-    }
-    await frameMaker.setSelectedGraphic(type, selectedId);
-  } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not update selected graphic.";
-  }
-  renderGeneratedFramePreview();
-  schedulePersistFrameSettings();
-}
-
-async function onSaveFrameProfile() {
-  const name = elements.frameProfileName.value.trim();
-  if (!name) {
-    elements.frameStatus.textContent = "Choose a profile name first.";
-    return;
-  }
-  try {
-    const frameMaker = getFrameMakerBridge();
-    if (typeof frameMaker.saveProfile !== "function" || typeof frameMaker.getProfiles !== "function") {
-      throw new Error(`Frame Maker profiles are not available in this runtime. Restart Omelette and try again. ${describeFrameMakerBridge()}`);
-    }
-    const profile = await frameMaker.saveProfile(name, collectFrameSettings());
-    state.frameMakerProfiles = await frameMaker.getProfiles();
-    state.frameSettings.profileId = profile?.id || "";
-    elements.frameProfileName.value = "";
-    renderFrameProfileOptions();
-    elements.frameProfile.value = state.frameSettings.profileId;
-    elements.frameStatus.textContent = `Saved recipe ${name}.`;
-  } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not save recipe.";
-  }
-}
-
-async function onFrameProfileChange() {
-  const profileId = elements.frameProfile.value;
-  state.frameSettings.profileId = profileId;
-  if (!profileId) {
-    syncFrameControls();
-    schedulePersistFrameSettings();
-    return;
-  }
-  const profile = state.frameMakerProfiles.find((entry) => entry.id === profileId);
-  if (!profile) {
-    return;
-  }
-  state.frameSettings = {
-    ...defaultFrameSettings(),
-    ...profile.settings,
-    profileId: profile.id
-  };
-  syncFrameControls();
-  schedulePersistFrameSettings();
-  try {
-    const frameMaker = getFrameMakerBridge();
-    if (typeof frameMaker.setSelectedProfile !== "function") {
-      throw new Error("Frame Maker profile selection is not available in this build.");
-    }
-    await frameMaker.setSelectedProfile(profileId);
-    elements.frameStatus.textContent = `Loaded recipe ${profile.name}.`;
-  } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not load recipe.";
-  }
-}
-
-async function onSavedFrameProfileSelect(target) {
-  const isEditor = target === "editor";
-  const select = isEditor ? elements.postEditorFrameProfile : elements.queueFrameProfile;
-  const profileId = select?.value || "";
-  const nextSettings = settingsFromFrameProfile(
-    profileId,
-    isEditor ? state.editorFrameSettings : state.frameSettings
-  );
-  if (isEditor) {
-    state.editorFrameSettings = nextSettings;
-    state.editorFrameOutputPath = "";
-    state.editorFramePreviewPath = "";
-    state.editorMediaPath = state.editorFrameSourcePath || state.editorMediaPath;
-    renderEditorMediaPreview();
-  } else {
-    state.frameSettings = nextSettings;
-    state.frameOutputPath = "";
-    state.framePreviewPath = "";
-    state.draftMediaPath = state.frameSourcePath || state.draftMediaPath;
-    renderMediaPreview();
-  }
-  schedulePersistFrameSettings();
-}
-
-async function applyFrameRecipeToTarget(target) {
-  const isEditor = target === "editor";
-  const sourcePath = isEditor ? state.editorFrameSourcePath : state.frameSourcePath;
-  if (!sourcePath || !isImagePath(sourcePath)) {
-    return null;
-  }
-  const settings = isEditor ? state.editorFrameSettings : state.frameSettings;
-  const result = await window.schedulerApi.processFrame({
-    inputPath: sourcePath,
-    settings
-  });
-  if (isEditor) {
-    state.editorFramePreviewPath = result.outputPath;
-    state.editorFrameOutputPath = result.outputPath;
-    state.editorMediaPath = result.outputPath;
-  } else {
-    state.framePreviewPath = result.outputPath;
-    state.frameOutputPath = result.outputPath;
-  }
-  return result;
-}
-
-async function onLockFrameProfile() {
-  const profileId = elements.frameProfile.value;
-  if (!profileId) {
-    elements.frameStatus.textContent = "Select a saved profile first.";
-    return;
-  }
-  try {
-    const frameMaker = getFrameMakerBridge();
-    if (typeof frameMaker.lockProfile !== "function" || typeof frameMaker.getProfiles !== "function") {
-      throw new Error("Frame Maker profile pinning is not available in this build.");
-    }
-    await frameMaker.lockProfile(profileId);
-    state.frameMakerProfiles = await frameMaker.getProfiles();
-    renderFrameProfileOptions();
-    elements.frameProfile.value = profileId;
-    const profile = state.frameMakerProfiles.find((entry) => entry.id === profileId);
-    elements.frameStatus.textContent = `Pinned profile ${profile?.name || "selection"}.`;
-  } catch (error) {
-    elements.frameStatus.textContent = error.message || "Could not pin recipe.";
-  }
-}
-
-async function onPreviewFrame() {
-  const sourcePath = state.activeMediaTarget === "editor" ? state.editorFrameSourcePath : state.frameSourcePath;
-  const recipeShuffleSeed = createFrameRecipeShuffleSeed();
-  if (!sourcePath) {
-    state.frameSettings = {
-      ...collectFrameSettings(),
-      recipeShuffleSeed
-    };
-    renderGeneratedFramePreview();
-    elements.frameStatus.textContent = "Recipe preview generated with a fresh color shuffle.";
-    return;
-  }
-  state.frameSettings = {
-    ...collectFrameSettings(),
-    recipeShuffleSeed
-  };
-  schedulePersistFrameSettings();
-  elements.frameStatus.textContent = "Rendering recipe preview...";
-  const result = await window.schedulerApi.previewFrame({
-    inputPath: sourcePath,
-    settings: state.frameSettings
-  });
-  if (state.activeMediaTarget === "editor") {
-    state.editorFramePreviewPath = result.outputPath;
-    state.editorFrameSettings = { ...state.frameSettings };
-    renderImageInto(elements.framePreview, result.outputPath, "Framed preview");
-    renderEditorMediaPreview();
-  } else {
-    state.framePreviewPath = result.outputPath;
-    renderImageInto(elements.framePreview, result.outputPath, "Framed preview");
-    renderMediaPreview();
-  }
-  elements.frameStatus.textContent = `Recipe preview ready (${result.usedPattern}).`;
-}
-
-async function onProcessFrame() {
-  const sourcePath = state.activeMediaTarget === "editor" ? state.editorFrameSourcePath : state.frameSourcePath;
-  if (!sourcePath) {
-    return;
-  }
-  state.frameSettings = collectFrameSettings();
-  schedulePersistFrameSettings();
-  elements.frameStatus.textContent = "Applying frame recipe...";
-  const result = await applyFrameRecipeToTarget(state.activeMediaTarget);
-  if (state.activeMediaTarget === "editor") {
-    state.editorFrameSettings = { ...state.frameSettings };
-    renderImageInto(elements.framePreview, result.outputPath, "Framed preview");
-    renderEditorMediaPreview();
-  } else {
-    renderImageInto(elements.framePreview, result.outputPath, "Framed preview");
-    renderMediaPreview();
-  }
-  elements.frameStatus.textContent = "Frame recipe applied to this item.";
-  closeFrameModal();
-}
-
 async function editQueueItem(queueItemId) {
   openPostEditor(queueItemId);
 }
@@ -3558,23 +1530,20 @@ async function onPostEditorSubmit(event) {
   if (!item) {
     return;
   }
-  if (elements.postEditorUseFrame.checked && isImagePath(state.editorFrameSourcePath || state.editorMediaPath)) {
-    await applyFrameRecipeToTarget("editor");
-  }
   const normalizedMedia = normalizeQueueItemMedia({
     type: elements.postEditorType.value,
-    useFrame: elements.postEditorUseFrame.checked,
-    mediaPath: state.editorFrameSourcePath || state.editorMediaPath,
-    finalMediaPath: state.editorFrameOutputPath || state.editorMediaPath,
-    frameSettings: state.editorFrameSettings || defaultFrameSettings()
+    mediaPaths: state.editorMediaPaths,
+    mediaPath: state.editorMediaPath || state.editorMediaPath,
+    finalMediaPaths: state.editorMediaPath ? [state.editorMediaPath] : state.editorMediaPaths,
+    finalMediaPath: state.editorMediaPath || state.editorMediaPath,
   });
   item.type = normalizedMedia.type;
   item.text = elements.postEditorText.value.trim();
-  item.useFrame = normalizedMedia.useFrame;
   item.firstComment = elements.postEditorFirstComment.value.trim();
+  item.mediaPaths = normalizedMedia.mediaPaths;
   item.mediaPath = normalizedMedia.mediaPath;
+  item.finalMediaPaths = normalizedMedia.finalMediaPaths;
   item.finalMediaPath = normalizedMedia.finalMediaPath;
-  item.frameSettings = normalizedMedia.frameSettings;
   item.firstCommentStatus = item.firstComment ? "pending" : "none";
   item.firstCommentRetryCount = 0;
   item.nextFirstCommentRetryAt = "";
@@ -3928,10 +1897,10 @@ function renderCommentFields() {
     elements.commentGeneratorList.innerHTML = `<div class="card"><div class="muted">No buckets yet. Add Bucket to start building your comment generator.</div></div>`;
     return;
   }
-  elements.commentGeneratorList.innerHTML = state.commentFields.map(renderCommentBucketCard).join("");
+  elements.commentGeneratorList.innerHTML = state.commentFields.map((field, index, fields) => renderCommentBucketCard(field, index, fields.length)).join("");
 }
 
-function renderCommentBucketCard(field) {
+function renderCommentBucketCard(field, index, totalCount) {
   const includeProbability = Math.max(0, Math.min(100, Number(field?.includeProbability) || 0));
   const entries = Array.isArray(field?.entries) ? field.entries : [];
   return `
@@ -3941,6 +1910,8 @@ function renderCommentBucketCard(field) {
           <input type="text" value="${escapeHtml(field.name || "")}" data-comment-bucket-name="${Number(field.id) || 0}" />
         </label>
         <div class="comment-bucket-controls">
+          <button class="button button-secondary" type="button" data-comment-action="move-bucket-up" data-bucket-id="${Number(field.id) || 0}" ${index === 0 ? "disabled" : ""}>Up</button>
+          <button class="button button-secondary" type="button" data-comment-action="move-bucket-down" data-bucket-id="${Number(field.id) || 0}" ${index === totalCount - 1 ? "disabled" : ""}>Down</button>
           <button class="button button-secondary ${field.alwaysInclude ? "is-enabled" : "is-danger"}" type="button" data-comment-action="toggle-always" data-bucket-id="${Number(field.id) || 0}">
             Always On
           </button>
@@ -4039,6 +2010,12 @@ async function onCommentGeneratorListClick(event) {
       await window.schedulerApi.commentGenerator.removeField(bucketId);
       await loadCommentFields();
       setCommentGeneratorStatus("Bucket removed.");
+      return;
+    }
+    if ((action === "move-bucket-up" || action === "move-bucket-down") && bucketId) {
+      await window.schedulerApi.commentGenerator.moveField(bucketId, action === "move-bucket-up" ? -1 : 1);
+      await loadCommentFields();
+      setCommentGeneratorStatus("Bucket order updated.");
       return;
     }
     if (action === "remove-entry" && bucketId && entryId) {
@@ -4165,8 +2142,7 @@ function isScheduleAutoRefreshBlocked() {
     elements.postEditorModal,
     elements.emojiModal,
     elements.categoryModal,
-    elements.dayDetailModal,
-    elements.frameModal
+    elements.dayDetailModal
   ].some(isElementVisible);
 }
 
@@ -4190,7 +2166,7 @@ function restoreScheduleViewSnapshot(snapshot = {}) {
     ? snapshot.selectedSlotId
     : "";
   if (!state.data.categories.some((category) => category.id === state.activeCategoryId)) {
-    state.activeCategoryId = state.data.categories[0]?.id || "";
+    state.activeCategoryId = orderedCategories()[0]?.id || "";
   }
 }
 
@@ -4253,7 +2229,8 @@ function renderCategories() {
     elements.categoryList.innerHTML = `<div class="category-card"><div class="muted">Create categories to build your post buckets.</div></div>`;
     return;
   }
-  state.data.categories.forEach((category) => {
+  const categories = orderedCategories();
+  categories.forEach((category, index) => {
     const queued = state.data.queueItems.filter((item) => item.categoryId === category.id && item.status === "queued").length;
     const pageName = destinationNameForId(category.pageId) || "No page selected";
     const card = document.createElement("article");
@@ -4272,6 +2249,8 @@ function renderCategories() {
         <button class="button button-secondary" type="button" data-action="queue">See Queue</button>
       </div>
       <div class="category-secondary-actions">
+        <button class="button button-secondary button-small" type="button" data-action="move-up" ${index === 0 ? "disabled" : ""}>Up</button>
+        <button class="button button-secondary button-small" type="button" data-action="move-down" ${index === categories.length - 1 ? "disabled" : ""}>Down</button>
         <button class="button button-secondary button-small" type="button" data-action="edit">Edit Category</button>
         <button class="button button-secondary button-small" type="button" data-action="delete">Delete Category</button>
       </div>
@@ -4286,6 +2265,8 @@ function renderCategories() {
       state.activeCategoryId = category.id;
       render();
     });
+    card.querySelector('[data-action="move-up"]').addEventListener("click", () => moveCategory(category.id, -1));
+    card.querySelector('[data-action="move-down"]').addEventListener("click", () => moveCategory(category.id, 1));
     card.querySelector('[data-action="new-post"]').addEventListener("click", () => openQueueComposer(category.id));
     card.querySelector('[data-action="queue"]').addEventListener("click", () => openQueueDrawer(category.id));
     card.querySelector('[data-action="edit"]').addEventListener("click", () => openCategoryModal(category.id));
@@ -4297,7 +2278,7 @@ function renderCategories() {
 function renderFormOptions() {
   setSelectOptions(elements.categoryPage, availableDestinations(), state.data.settings.defaultPageId, "Add a destination first");
   if (!state.activeCategoryId && state.data.categories.length > 0) {
-    state.activeCategoryId = state.data.categories[0].id;
+    state.activeCategoryId = orderedCategories()[0]?.id || "";
   }
   const activeCategory = state.data.categories.find((category) => category.id === state.activeCategoryId);
   elements.activeCategoryBanner.textContent = activeCategory
@@ -4357,11 +2338,10 @@ function renderQueueList() {
       <div class="meta">${escapeHtml(destinationNameForId(item.pageId))} | ${escapeHtml(category?.name || item.categoryId)} | ${item.type}</div>
       <div class="badge-row">
         <span class="badge">${escapeHtml(item.status)}</span>
-        <span class="badge">${item.useFrame ? "Framed" : "No frame"}</span>
         <span class="badge">${escapeHtml(commentStatusLabel)}</span>
         ${item.retryCount ? `<span class="badge">Retry ${item.retryCount}</span>` : ""}
         ${item.nextRetryAt ? `<span class="badge">Next ${escapeHtml(formatRetryTime(item.nextRetryAt))}</span>` : ""}
-        ${item.finalMediaPath ? `<span class="badge">Media attached</span>` : ""}
+        ${queueItemMediaCount(item) ? `<span class="badge">${queueItemMediaCount(item)} media</span>` : ""}
       </div>
       ${queueItemStatusDetail(item) ? `<div class="meta">Status detail: ${escapeHtml(queueItemStatusDetail(item))}</div>` : ""}
     `;
@@ -4493,17 +2473,19 @@ function renderSlotSnippet(slot, projectedAssignments = null) {
     ? `Retry ${slot.retryCount || 1}`
     : slot.status === "failed"
       ? "Failed"
+      : slot.status === "no-content"
+        ? "No Content"
       : slot.status === "published"
         ? "Published"
         : slot.status === "facebook-scheduled"
           ? "Scheduled in Facebook"
           : "";
   return `
-    <button class="slot-pill ${slot.status} ${slot.id === state.selectedSlotId ? "is-selected" : ""}" draggable="${["published", "facebook-scheduled"].includes(slot.status) ? "false" : "true"}" data-slot-id="${slot.id}" style="border-left-color:${category?.color || "#2563eb"}">
+    <button class="slot-pill ${slot.status} ${slot.id === state.selectedSlotId ? "is-selected" : ""}" draggable="${["published", "facebook-scheduled", "no-content"].includes(slot.status) ? "false" : "true"}" data-slot-id="${slot.id}" style="border-left-color:${category?.color || "#2563eb"}">
       <strong class="slot-pill-time">${formatTime(slot.scheduledAt)}</strong>
       <div class="slot-pill-category">${escapeHtml(category?.name || "Category")}</div>
       <div class="muted slot-pill-status">${statusLabel ? `${escapeHtml(statusLabel)}${slot.nextRetryAt ? ` | ${escapeHtml(formatRetryTime(slot.nextRetryAt))}` : ""}` : "&nbsp;"}</div>
-      <div class="muted slot-pill-text">${escapeHtml(queueItem?.text?.slice(0, 120) || "Next queued post pending")}</div>
+      <div class="muted slot-pill-text">${escapeHtml(queueItem?.text?.slice(0, 120) || (slot.status === "no-content" ? "No saved post was available for this slot." : "Next queued post pending"))}</div>
     </button>
   `;
 }
@@ -4555,32 +2537,37 @@ function bindSchedulerInteractions(container, mode) {
 }
 
 function renderMediaPreview() {
-  const previewPath = state.frameOutputPath || state.framePreviewPath || state.draftMediaPath;
-  elements.mediaPath.textContent = state.draftMediaPath
-    ? "Media selected"
+  const previewPaths = buildPreviewMediaPaths({
+    primaryPaths: state.draftMediaPaths,
+    fallbackPath: state.draftMediaPath || state.draftMediaPath || state.draftMediaPath
+  });
+  elements.mediaPath.textContent = previewPaths.length
+    ? mediaSelectionLabel(previewPaths)
     : "No file selected";
-  if (!previewPath) {
+  if (!previewPaths.length) {
     elements.mediaPreview.innerHTML = `<div class="muted">Attach image or video media when needed.</div>`;
     return;
   }
-  if (isVideoPath(previewPath)) {
-    elements.mediaPreview.innerHTML = `<video controls src="${toFileUrl(previewPath)}"></video>`;
-    return;
-  }
-  renderImageInto(elements.mediaPreview, previewPath, "Selected media");
+  renderMediaCollectionInto(elements.mediaPreview, previewPaths, "Selected media", {
+    onMoveLeft: (index) => reorderComposerMedia(index, -1),
+    onMoveRight: (index) => reorderComposerMedia(index, 1)
+  });
 }
 
 function renderEditorMediaPreview() {
-  elements.postEditorMediaPath.textContent = state.editorMediaPath || "No file selected";
-  if (!state.editorMediaPath) {
+  const previewPaths = buildPreviewMediaPaths({
+    primaryPaths: state.editorMediaPaths,
+    fallbackPath: state.editorMediaPath
+  });
+  elements.postEditorMediaPath.textContent = previewPaths.length ? mediaSelectionLabel(previewPaths) : "No file selected";
+  if (!previewPaths.length) {
     elements.postEditorMediaPreview.innerHTML = `<div class="muted">Attach image or video media when needed.</div>`;
     return;
   }
-  if (isVideoPath(state.editorMediaPath)) {
-    elements.postEditorMediaPreview.innerHTML = `<video controls src="${toFileUrl(state.editorMediaPath)}"></video>`;
-    return;
-  }
-  renderImageInto(elements.postEditorMediaPreview, state.editorMediaPath, "Selected media");
+  renderMediaCollectionInto(elements.postEditorMediaPreview, previewPaths, "Selected media", {
+    onMoveLeft: (index) => reorderEditorMedia(index, -1),
+    onMoveRight: (index) => reorderEditorMedia(index, 1)
+  });
 }
 
 function renderImageInto(container, filePath, altText) {
@@ -4594,108 +2581,112 @@ function renderImageInto(container, filePath, altText) {
   container.appendChild(img);
 }
 
+function renderMediaCollectionInto(container, filePaths, altText, reorderOptions = null) {
+  const paths = normalizeMediaPathList(filePaths);
+  if (!paths.length) {
+    container.innerHTML = `<div class="muted">Attach image or video media when needed.</div>`;
+    return;
+  }
+  if (paths.length === 1 && isVideoPath(paths[0])) {
+    container.innerHTML = `<video controls src="${toFileUrl(paths[0])}"></video>`;
+    return;
+  }
+  const gallery = document.createElement("div");
+  gallery.className = "media-preview-grid";
+  paths.forEach((filePath, index) => {
+    const card = document.createElement("figure");
+    card.className = "media-preview-item";
+    if (paths.length > 1 && reorderOptions) {
+      const controls = document.createElement("div");
+      controls.className = "media-preview-controls";
+
+      const leftButton = document.createElement("button");
+      leftButton.type = "button";
+      leftButton.className = "button button-secondary button-small";
+      leftButton.textContent = "Left";
+      leftButton.disabled = index === 0;
+      leftButton.addEventListener("click", () => {
+        reorderOptions.onMoveLeft?.(index);
+      });
+
+      const rightButton = document.createElement("button");
+      rightButton.type = "button";
+      rightButton.className = "button button-secondary button-small";
+      rightButton.textContent = "Right";
+      rightButton.disabled = index === paths.length - 1;
+      rightButton.addEventListener("click", () => {
+        reorderOptions.onMoveRight?.(index);
+      });
+
+      controls.appendChild(leftButton);
+      controls.appendChild(rightButton);
+      card.appendChild(controls);
+    }
+    const caption = document.createElement("figcaption");
+    caption.textContent = `${index + 1}. ${String(filePath).split(/[/\\]/).pop() || `Media ${index + 1}`}`;
+    if (isVideoPath(filePath)) {
+      const video = document.createElement("video");
+      video.controls = true;
+      video.src = toFileUrl(filePath);
+      card.appendChild(video);
+    } else {
+      const img = document.createElement("img");
+      img.alt = `${altText} ${index + 1}`;
+      img.src = toFileUrl(filePath);
+      img.addEventListener("error", () => {
+        card.innerHTML = `<div class="muted">Preview could not be loaded for ${escapeHtml(filePath)}</div>`;
+      }, { once: true });
+      card.appendChild(img);
+    }
+    card.appendChild(caption);
+    gallery.appendChild(card);
+  });
+  container.innerHTML = "";
+  container.appendChild(gallery);
+}
+
+function movePathIndex(paths, index, direction) {
+  const normalized = normalizeMediaPathList(paths);
+  const targetIndex = index + direction;
+  if (index < 0 || index >= normalized.length || targetIndex < 0 || targetIndex >= normalized.length) {
+    return normalized;
+  }
+  const next = normalized.slice();
+  const [moved] = next.splice(index, 1);
+  next.splice(targetIndex, 0, moved);
+  return next;
+}
+
+function reorderComposerMedia(index, direction) {
+  const nextPaths = movePathIndex(state.draftMediaPaths, index, direction);
+  if (nextPaths.length === state.draftMediaPaths.length && nextPaths.every((pathValue, pathIndex) => pathValue === state.draftMediaPaths[pathIndex])) {
+    return;
+  }
+  state.draftMediaPaths = nextPaths;
+  state.draftMediaPath = nextPaths[0] || "";
+  state.draftMediaPath = nextPaths[0] || "";
+  renderMediaPreview();
+}
+
+function reorderEditorMedia(index, direction) {
+  const nextPaths = movePathIndex(state.editorMediaPaths, index, direction);
+  if (nextPaths.length === state.editorMediaPaths.length && nextPaths.every((pathValue, pathIndex) => pathValue === state.editorMediaPaths[pathIndex])) {
+    return;
+  }
+  state.editorMediaPaths = nextPaths;
+  state.editorMediaPath = nextPaths[0] || "";
+  renderEditorMediaPreview();
+}
+
 function resetQueueForm() {
   elements.queueForm.reset();
   elements.queueType.value = "text";
   elements.queuePosition.value = "bottom";
+  state.draftMediaPaths = [];
   state.draftMediaPath = "";
-  state.frameSourcePath = "";
-  state.framePreviewPath = "";
-  state.frameOutputPath = "";
-  state.frameSettings = defaultFrameSettings();
   state.editingQueueItemId = "";
-  syncFrameControls();
   renderMediaPreview();
   renderQueueFormHeader();
-}
-
-function syncFrameControls({ renderPreview = true } = {}) {
-  const defaults = defaultFrameSettings();
-  const borderWidth = clampFrameBorderWidth(state.frameSettings.border_width, defaults.border_width);
-  const backgroundMultiplier = resolveFrameBackgroundMultiplier(state.frameSettings.backgroundBand, borderWidth);
-  const patternSelection = resolveFramePatternSelection(state.frameSettings);
-  if (elements.frameBuilderMode) {
-    elements.frameBuilderMode.value = state.frameSettings.builderMode || defaults.builderMode;
-  }
-  if (elements.frameBorderMode) {
-    elements.frameBorderMode.value = state.frameSettings.borderMode || defaults.borderMode;
-  }
-  state.frameSettings.selectedPatternNames = patternSelection.selectedPatternNames;
-  state.frameSettings.pattern_mode = patternSelection.primaryPattern;
-  syncVisibleFramePatternControls(state.frameSettings);
-  if (elements.frameBorderWidth) {
-    elements.frameBorderWidth.value = String(borderWidth);
-  }
-  syncFrameBorderWidthLabel(borderWidth);
-  syncFrameBackgroundControls(backgroundMultiplier, borderWidth);
-  syncRecipeColorControls(
-    elements.frameRecipeColorInputs,
-    elements.frameRecipeColorPickers,
-    resolveLinkedFrameRecipeColors(state.frameSettings, defaults)
-  );
-  if (elements.framePatternDensity) {
-    elements.framePatternDensity.value = String(Number(state.frameSettings.patternDensity) || defaults.patternDensity);
-  }
-  if (elements.frameCornerAsset) {
-    elements.frameCornerAsset.value = state.frameSettings.cornerAssetId || "";
-  }
-  if (elements.frameIconCorner) {
-    elements.frameIconCorner.value = state.frameSettings.iconCorner || defaults.iconCorner;
-  }
-  if (elements.frameIconPlacement) {
-    elements.frameIconPlacement.value = state.frameSettings.iconPlacement || defaults.iconPlacement;
-  }
-  if (elements.frameIconScale) {
-    elements.frameIconScale.value = String(Number(state.frameSettings.iconScalePercent) || defaults.iconScalePercent);
-  }
-  if (elements.frameIconOpacity) {
-    elements.frameIconOpacity.value = String(Number(state.frameSettings.iconOpacityPercent) || defaults.iconOpacityPercent);
-  }
-  renderSavedFrameProfileSelectors();
-  renderFrameBuilderState();
-  if (renderPreview) {
-    renderGeneratedFramePreview();
-  }
-}
-
-function collectFrameSettings() {
-  const defaults = defaultFrameSettings();
-  const borderWidth = clampFrameBorderWidth(elements.frameBorderWidth?.value, defaults.border_width);
-  const backgroundMultiplier = currentFrameBackgroundMultiplier();
-  const patternSelection = resolveFramePatternSelection(state.frameSettings);
-  const linkedColors = sanitizeFrameRecipeColors(
-    collectRecipeColors(
-      elements.frameRecipeColorInputs,
-      elements.frameRecipeColorPickers,
-      resolveLinkedFrameRecipeColors(state.frameSettings, defaults),
-      defaults.borderColors
-    ),
-    defaults.borderColors
-  );
-  const backgroundBand = borderWidth * backgroundMultiplier;
-  const borderMode = elements.frameBorderMode?.value || state.frameSettings.borderMode || defaults.borderMode;
-  let iconPlacement = elements.frameIconPlacement?.value || state.frameSettings.iconPlacement || defaults.iconPlacement;
-  return {
-    recipeShuffleSeed: String(state.frameSettings.recipeShuffleSeed || ""),
-    selectedPatternNames: patternSelection.selectedPatternNames.slice(),
-    pattern_mode: patternSelection.primaryPattern,
-    builderMode: elements.frameBuilderMode?.value === "advanced" ? "advanced" : defaults.builderMode,
-    profileId: state.frameSettings.profileId || "",
-    backgroundBand,
-    borderMode,
-    backgroundAssetId: "",
-    frameAssetId: "",
-    cornerAssetId: elements.frameCornerAsset?.value || "",
-    border_width: borderWidth,
-    borderColors: linkedColors.slice(),
-    backgroundColors: linkedColors.slice(),
-    patternColors: linkedColors.slice(),
-    patternDensity: Math.max(10, Number(elements.framePatternDensity?.value) || Number(state.frameSettings.patternDensity) || defaults.patternDensity),
-    iconCorner: elements.frameIconCorner?.value || state.frameSettings.iconCorner || defaults.iconCorner,
-    iconPlacement,
-    iconScalePercent: Math.max(10, Number(elements.frameIconScale?.value) || defaults.iconScalePercent),
-    iconOpacityPercent: Math.max(0, Math.min(100, Number(elements.frameIconOpacity?.value) || defaults.iconOpacityPercent))
-  };
 }
 
 function buildRecurringSlots(pageId, categoryId) {
@@ -4830,7 +2821,7 @@ function slotsForDate(dateKey) {
 }
 
 function visibleSlotsForDate(dateKey) {
-  return slotsForDate(dateKey);
+  return slotsForDate(dateKey).sort(compareScheduleSlotsChronologically);
 }
 
 function queueItemById(id) {
@@ -4895,36 +2886,106 @@ function categoryById(id) {
   return state.data.categories.find((category) => category.id === id);
 }
 
-function defaultFrameSettings() {
-  return {
-    ...DEFAULT_FRAME_WORKING_SETTINGS
-  };
+function compareScheduleSlotsChronologically(left, right) {
+  return new Date(left.scheduledAt).getTime() - new Date(right.scheduledAt).getTime();
 }
 
-function normalizeQueueItemMedia({ type = "text", useFrame = false, mediaPath = "", finalMediaPath = "", frameSettings = null } = {}) {
+function orderedCategories() {
+  return [...state.data.categories].sort((left, right) => (left.order - right.order) || left.name.localeCompare(right.name));
+}
+
+async function moveCategory(categoryId, direction) {
+  const categories = orderedCategories();
+  const index = categories.findIndex((category) => category.id === categoryId);
+  const targetIndex = index + direction;
+  if (index < 0 || targetIndex < 0 || targetIndex >= categories.length) {
+    return;
+  }
+  const reordered = categories.slice();
+  const [moved] = reordered.splice(index, 1);
+  reordered.splice(targetIndex, 0, moved);
+  reordered.forEach((category, orderIndex) => {
+    const match = state.data.categories.find((entry) => entry.id === category.id);
+    if (match) {
+      match.order = orderIndex + 1;
+    }
+  });
+  await persist();
+  render();
+}
+
+function normalizeMediaPathList(paths) {
+  return Array.from(new Set(
+    (Array.isArray(paths) ? paths : [paths])
+      .map((entry) => String(entry || "").trim())
+      .filter(Boolean)
+  ));
+}
+
+function normalizeSelectedMediaPaths(paths) {
+  const normalizedPaths = normalizeMediaPathList(paths);
+  if (!normalizedPaths.length) {
+    return [];
+  }
+  if (normalizedPaths.length === 1) {
+    return normalizedPaths;
+  }
+  return normalizedPaths.every((filePath) => isImagePath(filePath)) ? normalizedPaths : [];
+}
+
+function buildPreviewMediaPaths({ primaryPaths = [], fallbackPath = "" } = {}) {
+  const normalizedPaths = normalizeMediaPathList(primaryPaths);
+  if (normalizedPaths.length) {
+    return normalizedPaths;
+  }
+  return normalizeMediaPathList([fallbackPath]);
+}
+
+function mediaSelectionLabel(paths) {
+  const normalizedPaths = normalizeMediaPathList(paths);
+  if (!normalizedPaths.length) {
+    return "No file selected";
+  }
+  if (normalizedPaths.length === 1) {
+    return String(normalizedPaths[0]).split(/[/\\]/).pop() || "Media selected";
+  }
+  return `${normalizedPaths.length} files selected`;
+}
+
+function queueItemMediaCount(item = {}) {
+  const mediaPaths = normalizeMediaPathList(item.finalMediaPaths?.length ? item.finalMediaPaths : item.mediaPaths);
+  if (mediaPaths.length) {
+    return mediaPaths.length;
+  }
+  return item.finalMediaPath || item.mediaPath ? 1 : 0;
+}
+
+function normalizeQueueItemMedia({
+  type = "text",
+  mediaPaths = [],
+  mediaPath = "",
+  finalMediaPaths = [],
+  finalMediaPath = ""
+} = {}) {
   const normalizedType = type || "text";
-  const originalMediaPath = String(mediaPath || "").trim();
-  const currentMediaPath = String(finalMediaPath || originalMediaPath).trim();
-  const hasMedia = Boolean(currentMediaPath);
-  const canFrame = Boolean(useFrame && originalMediaPath && isImagePath(originalMediaPath));
-  const effectiveSourcePath = originalMediaPath || currentMediaPath;
-  const effectiveFinalPath = hasMedia
-    ? (canFrame && currentMediaPath ? currentMediaPath : effectiveSourcePath)
-    : "";
-  const usesRenderedFrame = Boolean(canFrame && effectiveFinalPath && effectiveFinalPath !== effectiveSourcePath);
+  const sourcePaths = normalizeMediaPathList(mediaPaths.length ? mediaPaths : [mediaPath]);
+  const currentPaths = normalizeMediaPathList(finalMediaPaths.length ? finalMediaPaths : [finalMediaPath || mediaPath]);
+  const hasMedia = Boolean(currentPaths.length || sourcePaths.length);
+  const effectiveSourcePaths = sourcePaths.length ? sourcePaths : currentPaths;
+  const effectiveFinalPaths = currentPaths.length ? currentPaths : effectiveSourcePaths;
+  const effectiveFinalPath = effectiveFinalPaths[0] || "";
   return {
     type: hasMedia
       ? (normalizedType === "text" ? (isVideoPath(effectiveFinalPath) ? "video" : "image") : normalizedType)
       : normalizedType,
-    mediaPath: hasMedia ? effectiveSourcePath : "",
-    finalMediaPath: hasMedia ? effectiveFinalPath : "",
-    useFrame: usesRenderedFrame,
-    frameSettings: usesRenderedFrame ? { ...(frameSettings || defaultFrameSettings()) } : null
+    mediaPaths: hasMedia ? effectiveSourcePaths : [],
+    mediaPath: hasMedia ? effectiveSourcePaths[0] || "" : "",
+    finalMediaPaths: hasMedia ? effectiveFinalPaths : [],
+    finalMediaPath: hasMedia ? effectiveFinalPath : ""
   };
 }
-
 function statusRank(status) {
-  const order = { queued: 0, retrying: 1, scheduled: 2, failed: 3, published: 4 };
+  const order = { queued: 0, retrying: 1, scheduled: 2, failed: 3, "no-content": 4, published: 5 };
   return order[status] ?? 9;
 }
 

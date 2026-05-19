@@ -2,6 +2,9 @@ node_modules/
 .npm-cache/
 config/
 dist/
-build/
+build/*
+!build/icon.ico
+!build/tray-icon.ico
 Archive/
 *.log
+Screens/

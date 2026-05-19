@@ -65,3 +65,17 @@ test('comment generator separates included buckets with a blank line', () => {
 
   assert.equal(generator.randomComment(), 'Fresh batch out now\r\n\r\nDrop a comment to claim yours');
 });
+
+test('comment generator can move buckets and preserve the new output order', () => {
+  const generator = new CommentGenerator();
+  const first = generator.addBucket('First', { alwaysInclude: true });
+  const second = generator.addBucket('Second', { alwaysInclude: true });
+  generator.addEntry(first.id, { text: 'alpha' });
+  generator.addEntry(second.id, { text: 'beta' });
+
+  const moved = generator.moveBucket(second.id, -1);
+
+  assert.equal(moved?.id, second.id);
+  assert.deepEqual(generator.snapshot().map((bucket) => bucket.name), ['Second', 'First']);
+  assert.equal(generator.randomComment(), 'beta\r\n\r\nalpha');
+});

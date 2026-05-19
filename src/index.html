@@ -31,7 +31,6 @@
         <div class="banner-column banner-column-tools">
           <p class="eyebrow">Tools</p>
           <div class="banner-tool-buttons">
-            <button id="frame-maker-toolbar-button" class="button button-secondary" type="button">Frame Maker</button>
             <button id="comment-generator-toolbar-button" class="button button-secondary" type="button">Promo Builder</button>
             <button id="reply-manager-toolbar-button" class="button button-secondary" type="button">Reply Manager</button>
           </div>
@@ -275,17 +274,6 @@
                   </div>
                 </div>
                 <div id="media-path" class="muted">No file selected</div>
-                <label class="checkbox-row">
-                  <input id="queue-use-frame" type="checkbox" />
-                  <span>Frame this image</span>
-                </label>
-                <label>
-                  Saved frame recipe
-                  <select id="queue-frame-profile">
-                    <option value="">No saved frame recipe</option>
-                  </select>
-                </label>
-                <button id="open-frame-button" class="button button-secondary button-small button-quiet" type="button">Generate Frame</button>
               </div>
               <div class="comment-box">
                 <div class="section-head inline">
@@ -311,7 +299,7 @@
               <div class="section-head inline">
                 <strong>Preview</strong>
               </div>
-              <div class="muted">Selected media appears here, including the latest applied frame output when one exists.</div>
+              <div class="muted">Selected media appears here in post order.</div>
               <div id="media-preview" class="media-preview composer-media-preview"></div>
             </aside>
           </div>
@@ -342,17 +330,6 @@
               </div>
             </div>
             <div id="post-editor-media-path" class="muted">No file selected</div>
-            <label class="checkbox-row">
-              <input id="post-editor-use-frame" type="checkbox" />
-              <span>Frame this image before saving</span>
-            </label>
-            <label>
-              Saved frame recipe
-              <select id="post-editor-frame-profile">
-                <option value="">No saved frame recipe</option>
-              </select>
-            </label>
-            <button id="post-editor-open-frame" class="button button-secondary" type="button">Open Frame Maker</button>
             <div id="post-editor-media-preview" class="media-preview"></div>
           </div>
           <div class="comment-box">
@@ -376,130 +353,6 @@
             <button id="post-editor-delete" class="button button-secondary" type="button">Delete post</button>
           </div>
         </form>
-      </div>
-    </div>
-
-    <div id="frame-modal" class="modal hidden">
-      <div class="modal-card frame-maker-card">
-        <div class="frame-top-rail">
-          <div class="frame-top-copy">
-            <div class="eyebrow">Frame Recipe Builder</div>
-            <h2>Frame Maker</h2>
-            <div id="frame-builder-help" class="muted">Build a reusable frame recipe with linked color slots and live preview.</div>
-          </div>
-          <div class="frame-top-save">
-            <label>
-              Load recipe
-              <select id="frame-profile"></select>
-            </label>
-            <div class="row compact-row">
-              <input id="frame-profile-name" type="text" placeholder="Save current recipe as..." />
-              <button id="frame-profile-save" class="button button-secondary" type="button">Save Recipe</button>
-            </div>
-          </div>
-          <div class="row compact-row frame-top-actions">
-            <button id="frame-randomize-button" class="button button-secondary" type="button">Random Frame</button>
-            <button id="frame-reset-button" class="button button-secondary" type="button">Reset</button>
-            <button id="close-frame-button" class="button button-secondary" type="button">Close</button>
-          </div>
-        </div>
-        <div class="frame-workbench">
-          <section class="frame-preview-rail">
-            <div class="field-label">Preview Image</div>
-            <div id="frame-status" class="muted">Review the controls to the right, then generate a preview when you are ready.</div>
-            <div id="frame-preview" class="frame-preview"></div>
-            <button id="preview-frame-button" class="button" type="button">Generate Preview</button>
-          </section>
-          <section class="frame-builder-rail frame-color-rail">
-            <div class="field-label">Recipe Colors</div>
-            <div class="muted">Choose the three shared colors. Each frame run assigns one to the border, one to the background, and one to the pattern.</div>
-            <div class="frame-recipe-grid compact">
-              <div class="frame-color-slot">
-                <span>Color 1</span>
-                <input id="frame-recipe-color-1-picker" class="frame-color-picker" type="color" value="#2F6BFF" />
-              </div>
-              <div class="frame-color-slot">
-                <span>Color 2</span>
-                <input id="frame-recipe-color-2-picker" class="frame-color-picker" type="color" value="#1E3A8A" />
-              </div>
-              <div class="frame-color-slot">
-                <span>Color 3</span>
-                <input id="frame-recipe-color-3-picker" class="frame-color-picker" type="color" value="#60A5FA" />
-              </div>
-            </div>
-          </section>
-          <section class="frame-builder-rail">
-            <div class="field-label">Border and Background</div>
-            <div class="frame-toggle-row">
-              <span class="field-label">Border</span>
-              <button id="frame-border-toggle" class="button button-secondary" type="button">Border On</button>
-              <select id="frame-border-mode" class="hidden" aria-hidden="true" tabindex="-1">
-                <option value="none">None</option>
-                <option value="custom" selected>Custom</option>
-              </select>
-            </div>
-            <label>
-              Border Thickness
-              <input id="frame-border-width" type="range" min="10" max="25" step="1" value="24" />
-              <span id="frame-border-width-value" class="muted">24 px</span>
-            </label>
-            <div class="stack">
-              <div class="field-label">Background Width</div>
-              <div class="segmented frame-background-band-options" role="group" aria-label="Background width">
-                <button class="segment frame-background-band-option" type="button" data-frame-background-multiplier="2">2x</button>
-                <button class="segment frame-background-band-option" type="button" data-frame-background-multiplier="3">3x</button>
-                <button class="segment frame-background-band-option" type="button" data-frame-background-multiplier="4">4x</button>
-                <button class="segment frame-background-band-option" type="button" data-frame-background-multiplier="5">5x</button>
-              </div>
-              <div id="frame-background-band-value" class="muted">2x the border width</div>
-            </div>
-          </section>
-          <section class="frame-builder-rail">
-            <div class="field-label">Pattern</div>
-            <div id="frame-pattern-groups" class="frame-pattern-groups"></div>
-            <select id="frame-pattern" class="hidden" aria-hidden="true" tabindex="-1"></select>
-            <label>
-              Pattern Density
-              <input id="frame-pattern-density" type="range" min="10" max="100" step="1" value="52" />
-            </label>
-          </section>
-          <section class="frame-builder-rail">
-            <div class="field-label">Icon Controls</div>
-            <label>
-              Icon graphic
-              <select id="frame-corner-asset"></select>
-            </label>
-            <div class="row compact-row">
-              <button id="frame-corner-import" class="button button-secondary" type="button">Import icon</button>
-            </div>
-            <input id="frame-icon-file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.tif,.tiff,.svg" class="hidden" />
-            <label>
-              Icon corner
-              <select id="frame-icon-corner">
-                <option value="top-left">Top left</option>
-                <option value="top-right" selected>Top right</option>
-                <option value="bottom-left">Bottom left</option>
-                <option value="bottom-right">Bottom right</option>
-              </select>
-            </label>
-            <label>
-              Icon placement
-              <select id="frame-icon-placement">
-                <option value="all-in">All In</option>
-                <option value="half-overlap" selected>50/50</option>
-                <option value="all-out">All Out</option>
-              </select>
-            </label>
-            <label>
-              Icon scale
-              <input id="frame-icon-scale" type="range" min="10" max="100" value="34" />
-            </label>
-            <label>
-              Icon opacity
-              <input id="frame-icon-opacity" type="range" min="0" max="100" value="100" />
-            </label>
-          </section>
-        </div>
       </div>
     </div>
 

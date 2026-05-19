@@ -1,13 +1,14 @@
 {
   "name": "omelette-scheduler",
-  "version": "0.4.1",
-  "description": "Framework for the Omelette release: onboarding tokens, Frame Maker, and Comment Generator.",
+  "version": "0.4.9",
+  "description": "Framework for the Omelette release: onboarding tokens and Comment Generator.",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-packager . Omelette --platform=win32 --arch=x64 --out=dist --overwrite --asar",
+    "build:win": "electron-packager . Omelette --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=build/icon.ico",
+    "build:icons": "python scripts/generate-icons.py",
     "dist": "electron-builder --win nsis",
-    "check": "node --check src/main.js && node --check preload.js && node --check src/app.js && node --check src/archive-ui.js && node --check src/archive-controller.js && node --check src/settings-controller.js && node --check src/reply-manager.js && node --check src/shared/archive-settings.js && node --check src/backend/publish-policy.js && node --check src/backend/service.js && node --check src/backend/reply-manager-service.js && node --check src/backend/state-store.js && node --check modules/frame-maker/frame-contract.js && node --check modules/frame-maker/frame-render.js && node --check modules/frame-maker/frame-maker.js && node --check modules/comment-generator/comment-schema.js && node --check modules/onboarding/configStore.js && node --check modules/onboarding/token-manager.js && node --check modules/onboarding/oauth-client.js",
+    "check": "node --check src/main.js && node --check preload.js && node --check src/app.js && node --check src/archive-ui.js && node --check src/archive-controller.js && node --check src/settings-controller.js && node --check src/reply-manager.js && node --check src/shared/archive-settings.js && node --check src/backend/archive-safety.js && node --check src/backend/publish-policy.js && node --check src/backend/service.js && node --check src/backend/reply-manager-service.js && node --check src/backend/state-store.js && node --check modules/comment-generator/comment-schema.js && node --check modules/onboarding/configStore.js && node --check modules/onboarding/token-manager.js && node --check modules/onboarding/oauth-client.js",
     "test": "node --test --experimental-test-isolation=none --test-concurrency=1",
     "verify": "npm run check && npm test"
   },
@@ -57,7 +58,10 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     }
   },
   "overrides": {

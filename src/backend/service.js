@@ -1,23 +1,10 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { nativeImage } = require('electron');
 const { URL } = require('url');
 
 const OnboardingManager = require('../../modules/onboarding/token-manager');
 const oauthClient = require('../../modules/onboarding/oauth-client');
-const FrameMakerSettings = require('../../modules/frame-maker/frame-maker');
-const {
-  DEFAULT_FRAME_OUTPUT,
-  buildFrameGeometry,
-  buildPatternMarkup,
-  clamp,
-  createSeededRandom,
-  escapeXml,
-  resolveExecutionPatterns,
-  resolveRecipeColors,
-  sanitizeFrameSettings
-} = require('../../modules/frame-maker/frame-render');
 const CommentGenerator = require('../../modules/comment-generator/comment-schema');
 const { createReplyManagerService } = require('./reply-manager-service');
 const {
@@ -26,6 +13,7 @@ const {
   localDateKeyForTimestamp,
   shouldUseLivePublish
 } = require('./publish-policy');
+const { resolveOmeletteDataDir } = require('../shared/data-paths');
 const stateStore = require('./state-store');
 const PUBLISH_INTERVAL_MS = 60_000;
 const FACEBOOK_MIN_SCHEDULE_LEAD_MS = 20 * 60_000;
@@ -34,34 +22,6 @@ const FACEBOOK_SCHEDULE_AHEAD_MS = FACEBOOK_SCHEDULE_AHEAD_DAYS * 24 * 60 * 60_0
 const RETRY_BACKOFF_MINUTES = [1, 5, 15, 60];
 const COMMENT_RETRY_BACKOFF_MINUTES = [1, 2, 5, 10, 15, 30];
 const NO_QUEUED_CONTENT_MESSAGE = 'This slot came due with no queued content.';
-
-function resolveOmeletteDataDir() {
-  if (process.platform === 'win32' && process.env.APPDATA) {
-    return path.join(process.env.APPDATA, 'Omelette');
-  }
-  if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'Omelette');
-  }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'Omelette');
-}
-
-const FRAME_RENDER_DIR = path.join(resolveOmeletteDataDir(), 'frame-renders');
-
-function fileExtension(pathValue) {
-  return path.extname(pathValue || '').toLowerCase();
-}
-
-function mimeTypeForPath(filePath) {
-  const extension = fileExtension(filePath);
-  if (extension === '.png') return 'image/png';
-  if (extension === '.jpg' || extension === '.jpeg') return 'image/jpeg';
-  if (extension === '.gif') return 'image/gif';
-  if (extension === '.webp') return 'image/webp';
-  if (extension === '.bmp') return 'image/bmp';
-  if (extension === '.svg') return 'image/svg+xml';
-  if (extension === '.tif' || extension === '.tiff') return 'image/tiff';
-  return 'application/octet-stream';
-}
 
 function isImagePath(filePath) {
   return /\.(png|jpe?g|gif|webp|bmp|tiff?)$/i.test(filePath || '');
@@ -76,18 +36,59 @@ function normalizePathForComparison(targetPath) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+function normalizeMediaPathList(paths) {
+  return Array.from(new Set(
+    (Array.isArray(paths) ? paths : [paths])
+      .map((entry) => String(entry || '').trim())
+      .filter(Boolean)
+  ));
+}
+
+function getSourceMediaPaths(item = {}) {
+  const mediaPaths = normalizeMediaPathList(item.mediaPaths);
+  return mediaPaths.length ? mediaPaths : normalizeMediaPathList([item.mediaPath]);
+}
+
+function getFinalMediaPaths(item = {}) {
+  const finalMediaPaths = normalizeMediaPathList(item.finalMediaPaths);
+  if (finalMediaPaths.length) {
+    return finalMediaPaths;
+  }
+  const sourceMediaPaths = getSourceMediaPaths(item);
+  if (sourceMediaPaths.length) {
+    return sourceMediaPaths;
+  }
+  return normalizeMediaPathList([item.finalMediaPath || item.mediaPath]);
+}
+
+function getPrimarySourceMediaPath(item = {}) {
+  return getSourceMediaPaths(item)[0] || '';
+}
+
+function getPrimaryFinalMediaPath(item = {}) {
+  return getFinalMediaPaths(item)[0] || '';
+}
+
 function normalizeQueueItem(item = {}) {
+  const mediaPaths = getSourceMediaPaths(item);
+  const finalMediaPaths = getFinalMediaPaths(item);
+  const primarySourceMediaPath = mediaPaths[0] || '';
+  const primaryFinalMediaPath = finalMediaPaths[0] || '';
+  const normalizedType = item.type || 'text';
+  const hasMedia = Boolean(primaryFinalMediaPath || primarySourceMediaPath);
   return {
     ...item,
     id: item.id || `${Date.now()}-${Math.random().toString(16).slice(2)}`,
     pageId: item.pageId || '',
     categoryId: item.categoryId || '',
-    type: item.type || 'text',
+    type: hasMedia && normalizedType === 'text'
+      ? (isVideoPath(primaryFinalMediaPath) ? 'video' : 'image')
+      : normalizedType,
     text: item.text || '',
-    mediaPath: item.mediaPath || '',
-    finalMediaPath: item.finalMediaPath || item.mediaPath || '',
-    useFrame: Boolean(item.useFrame),
-    frameSettings: item.frameSettings || null,
+    mediaPaths,
+    mediaPath: primarySourceMediaPath,
+    finalMediaPaths,
+    finalMediaPath: primaryFinalMediaPath,
     firstComment: item.firstComment || '',
     status: item.status || 'queued',
     createdAt: item.createdAt || new Date().toISOString(),
@@ -218,6 +219,7 @@ function scheduleSlotStatusPriority(slot = {}) {
   const rank = {
     published: 5,
     'facebook-scheduled': 4,
+    'no-content': 3.5,
     retrying: 3,
     scheduled: 2,
     'awaiting-content': 1,
@@ -290,6 +292,10 @@ function pruneNoContentFailureSlots(scheduleSlots = [], queueItems = []) {
       return false;
     }
 
+    if (slot.status === 'no-content') {
+      return true;
+    }
+
     if (slot.status !== 'failed') {
       return true;
     }
@@ -326,32 +332,9 @@ function classifyPublishError(error) {
   return { message, retryable };
 }
 
-async function fileToDataUrl(filePath) {
-  const raw = await fs.promises.readFile(filePath);
-  return `data:${mimeTypeForPath(filePath)};base64,${raw.toString('base64')}`;
-}
-
-function safeOutputBaseName(filePath) {
-  const raw = path.basename(filePath || '', path.extname(filePath || '')) || 'frame';
-  const cleaned = raw.replace(/[^a-z0-9-_]+/gi, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-  return cleaned || 'frame';
-}
-
-function resolveSourceImageSize(inputPath) {
-  try {
-    const image = nativeImage.createFromPath(inputPath);
-    const size = image.getSize();
-    if (size.width > 0 && size.height > 0) {
-      return size;
-    }
-  } catch {}
-  return { width: DEFAULT_FRAME_OUTPUT.width, height: DEFAULT_FRAME_OUTPUT.height };
-}
-
 class BackendService {
   constructor(options = {}) {
     this.onboarding = new OnboardingManager();
-    this.frameMaker = new FrameMakerSettings();
     this.commentGenerator = new CommentGenerator();
     this.pageTokens = new Map();
     this.publisherTimer = null;
@@ -372,15 +355,12 @@ class BackendService {
 
   async initialize() {
     const rendererState = await stateStore.loadRendererState();
-    const frameState = await stateStore.loadFrameMakerState();
     const commentState = await stateStore.loadCommentState();
     this.rendererState = normalizeRendererState(rendererState);
     if (this._dedupeScheduleSlots() || this._pruneNoContentFailureSlots()) {
       this.rendererState = await stateStore.saveRendererState(this.rendererState);
     }
-    this.frameMaker.hydrate(frameState);
     this.commentGenerator.hydrate(commentState.fields || commentState);
-    this.frameMakerState = frameState;
     this.commentState = commentState;
     const pages = await this._refreshPageTokens().catch(() => []);
     await this._syncRendererPages(pages).catch(() => {});
@@ -442,10 +422,10 @@ class BackendService {
         ...item,
         type: existing.type,
         text: existing.text,
+        mediaPaths: existing.mediaPaths,
         mediaPath: existing.mediaPath,
+        finalMediaPaths: existing.finalMediaPaths,
         finalMediaPath: existing.finalMediaPath,
-        useFrame: existing.useFrame,
-        frameSettings: existing.frameSettings,
         status: 'scheduled',
         facebookScheduledObjectId: existing.facebookScheduledObjectId,
         facebookScheduledPostId: existing.facebookScheduledPostId,
@@ -513,6 +493,79 @@ class BackendService {
     return changed;
   }
 
+  _repairScheduledSlotAssignments() {
+    let changed = false;
+    for (const item of this.rendererState.queueItems) {
+      if (item.status !== 'scheduled') {
+        continue;
+      }
+      if (!(item.facebookScheduledObjectId || item.facebookScheduledPostId || item.facebookScheduledPublishTime)) {
+        continue;
+      }
+      const scheduledPublishTime = String(item.facebookScheduledPublishTime || '').trim();
+      const existing = this.rendererState.scheduleSlots.find((slot) => slot.assignedQueueItemId === item.id);
+      const candidate = existing || this.rendererState.scheduleSlots.find((slot) =>
+        slot.status !== 'published' &&
+        !slot.assignedQueueItemId &&
+        slot.pageId === item.pageId &&
+        slot.categoryId === item.categoryId &&
+        (
+          (item.facebookScheduledObjectId && slot.facebookScheduledObjectId === item.facebookScheduledObjectId) ||
+          (item.facebookScheduledPostId && slot.facebookScheduledPostId === item.facebookScheduledPostId) ||
+          (scheduledPublishTime && String(Math.floor(getSlotPublishTimestamp(slot) / 1000)) === scheduledPublishTime)
+        )
+      );
+      if (!candidate) {
+        continue;
+      }
+      if (candidate.assignedQueueItemId !== item.id) {
+        candidate.assignedQueueItemId = item.id;
+        changed = true;
+      }
+      if (candidate.status !== 'facebook-scheduled') {
+        candidate.status = 'facebook-scheduled';
+        changed = true;
+      }
+      if ((candidate.facebookScheduledObjectId || '') !== (item.facebookScheduledObjectId || '')) {
+        candidate.facebookScheduledObjectId = item.facebookScheduledObjectId || '';
+        changed = true;
+      }
+      if ((candidate.facebookScheduledPostId || '') !== (item.facebookScheduledPostId || '')) {
+        candidate.facebookScheduledPostId = item.facebookScheduledPostId || '';
+        changed = true;
+      }
+      if ((candidate.facebookScheduledAt || '') !== (item.facebookScheduledAt || '')) {
+        candidate.facebookScheduledAt = item.facebookScheduledAt || '';
+        changed = true;
+      }
+      if ((candidate.facebookScheduledPublishTime || '') !== scheduledPublishTime) {
+        candidate.facebookScheduledPublishTime = scheduledPublishTime;
+        changed = true;
+      }
+      if ((candidate.livePostResolvedAt || '') !== (item.livePostResolvedAt || '')) {
+        candidate.livePostResolvedAt = item.livePostResolvedAt || '';
+        changed = true;
+      }
+      if ((candidate.errorMessage || '') !== (item.errorMessage || '')) {
+        candidate.errorMessage = item.errorMessage || '';
+        changed = true;
+      }
+      if ((candidate.retryCount || 0) !== (item.retryCount || 0)) {
+        candidate.retryCount = item.retryCount || 0;
+        changed = true;
+      }
+      if ((candidate.nextRetryAt || '') !== (item.nextRetryAt || '')) {
+        candidate.nextRetryAt = item.nextRetryAt || '';
+        changed = true;
+      }
+      if ((candidate.lastAttemptAt || '') !== (item.lastAttemptAt || '')) {
+        candidate.lastAttemptAt = item.lastAttemptAt || '';
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   _pruneNoContentFailureSlots() {
     const { scheduleSlots, changed } = pruneNoContentFailureSlots(this.rendererState.scheduleSlots, this.rendererState.queueItems);
     if (changed) {
@@ -524,7 +577,7 @@ class BackendService {
   async loadState() {
     await this.ensureReady();
     this.rendererState = normalizeRendererState(await stateStore.loadRendererState());
-    if (this._dedupeScheduleSlots() || this._pruneNoContentFailureSlots()) {
+    if (this._repairScheduledSlotAssignments() || this._dedupeScheduleSlots() || this._pruneNoContentFailureSlots()) {
       this.rendererState = await stateStore.saveRendererState(this.rendererState);
     }
     return this.rendererState;
@@ -534,6 +587,7 @@ class BackendService {
     await this.ensureReady();
     const incoming = state && typeof state === 'object' ? state : {};
     this.rendererState = this._mergeRendererStateForSave(this.rendererState, incoming);
+    this._repairScheduledSlotAssignments();
     this._dedupeScheduleSlots();
     this._pruneNoContentFailureSlots();
     this.rendererState = await stateStore.saveRendererState(this.rendererState);
@@ -838,10 +892,17 @@ class BackendService {
       let failed = 0;
       let waiting = 0;
       let skippedNoContent = 0;
+      const eligibleQueueItemIds = new Set(
+        this.rendererState.queueItems
+          .filter((item) => ['queued', 'retrying'].includes(item.status))
+          .map((item) => item.id)
+      );
 
-      const dueFacebookSlots = this.rendererState.scheduleSlots.filter((slot) => this._isFacebookScheduledSlotDue(slot, nowMs));
-      for (const slot of dueFacebookSlots) {
-        const result = await this._resolveFacebookScheduledSlot(slot);
+      const dueFacebookSlotIds = this.rendererState.scheduleSlots
+        .filter((slot) => this._isFacebookScheduledSlotDue(slot, nowMs))
+        .map((slot) => slot.id);
+      for (const slotId of dueFacebookSlotIds) {
+        const result = await this._resolveFacebookScheduledSlot(slotId);
         if (result.resolved) {
           resolved += 1;
         } else if (result.failed) {
@@ -852,18 +913,17 @@ class BackendService {
         this.rendererState = await stateStore.saveRendererState(this.rendererState);
       }
 
-      const slotsToSchedule = this.rendererState.scheduleSlots
+      const slotIdsToSchedule = this.rendererState.scheduleSlots
         .filter((slot) => this._isSlotInFacebookSchedulingWindow(slot, nowMs))
         .sort((a, b) => getSlotPublishTimestamp(a) - getSlotPublishTimestamp(b));
-      for (const slot of slotsToSchedule) {
-        const result = await this._scheduleSlotOnFacebook(slot, nowMs);
+      for (const slot of slotIdsToSchedule) {
+        const result = await this._scheduleSlotOnFacebook(slot.id, nowMs, { eligibleQueueItemIds });
         if (result.scheduled) {
           scheduled += 1;
         } else if (result.published) {
           resolved += 1;
         } else if (result.skippedNoContent) {
           skippedNoContent += 1;
-          this.rendererState.scheduleSlots = this.rendererState.scheduleSlots.filter((entry) => entry.id !== slot.id);
         } else if (result.failed) {
           failed += 1;
         } else {
@@ -907,32 +967,59 @@ class BackendService {
     return shouldUseLivePublish({ token: this.pageTokens.get(pageId) });
   }
 
-  _findNextQueuedItem(pageId, categoryId) {
+  _getQueueItemById(queueItemId) {
+    return this.rendererState.queueItems.find((item) => item.id === queueItemId) || null;
+  }
+
+  _getScheduleSlotById(slotId) {
+    return this.rendererState.scheduleSlots.find((slot) => slot.id === slotId) || null;
+  }
+
+  _findNextQueuedItem(pageId, categoryId, options = {}) {
+    const eligibleQueueItemIds = options.eligibleQueueItemIds instanceof Set
+      ? options.eligibleQueueItemIds
+      : null;
     return this.rendererState.queueItems
-      .filter((item) => ['queued', 'retrying'].includes(item.status) && item.pageId === pageId && item.categoryId === categoryId)
+      .filter((item) =>
+        ['queued', 'retrying'].includes(item.status) &&
+        item.pageId === pageId &&
+        item.categoryId === categoryId &&
+        (!eligibleQueueItemIds || eligibleQueueItemIds.has(item.id))
+      )
       .sort((a, b) => (a.order - b.order) || (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()))[0] || null;
   }
 
-  _resolveQueueItemForSlot(slot) {
+  _resolveQueueItemForSlot(slot, options = {}) {
     if (slot.assignedQueueItemId) {
-      const assigned = this.rendererState.queueItems.find((item) => item.id === slot.assignedQueueItemId);
+      const assigned = this._getQueueItemById(slot.assignedQueueItemId);
       if (assigned && assigned.status !== 'published') {
         return assigned;
       }
     }
-    return this._findNextQueuedItem(slot.pageId, slot.categoryId);
+    return this._findNextQueuedItem(slot.pageId, slot.categoryId, options);
   }
 
-  async _scheduleSlotOnFacebook(slot, nowMs = Date.now()) {
+  async _scheduleSlotOnFacebook(slotId, nowMs = Date.now(), options = {}) {
+    let slot = this._getScheduleSlotById(slotId);
+    if (!slot || !this._isSlotInFacebookSchedulingWindow(slot, nowMs)) {
+      return { changed: false, waiting: true };
+    }
     const publishAtMs = getSlotPublishTimestamp(slot);
-    const queueItem = this._resolveQueueItemForSlot(slot);
+    let queueItem = this._resolveQueueItemForSlot(slot, options);
     if (!queueItem) {
       if (publishAtMs <= nowMs) {
+        slot.status = 'no-content';
+        slot.errorMessage = '';
+        slot.retryCount = 0;
+        slot.nextRetryAt = '';
+        slot.lastAttemptAt = new Date().toISOString();
+        slot.assignedQueueItemId = '';
         return { changed: true, skippedNoContent: true };
       }
       return { changed: false, waiting: true };
     }
     slot.assignedQueueItemId = queueItem.id;
+    const queueItemId = queueItem.id;
 
     if (!this._shouldUseLivePublishForPage(slot.pageId)) {
       const message = 'No live Page token available. Run Meta onboarding before Omelette can schedule posts.';
@@ -959,12 +1046,21 @@ class BackendService {
     try {
       const attemptAt = new Date().toISOString();
       const scheduleResult = await this._scheduleQueueItemOnFacebook(queueItem, slot);
+      slot = this._getScheduleSlotById(slotId);
+      queueItem = this._getQueueItemById(queueItemId);
+      if (!slot || !queueItem) {
+        return { changed: false, waiting: true };
+      }
       this._applyFacebookScheduledResult(queueItem, slot, scheduleResult, publishAtMs, attemptAt);
-      await this._cleanupScheduledDerivative(queueItem, slot);
       return { changed: true, scheduled: true };
     } catch (error) {
       const diagnosis = classifyPublishError(error);
       const attemptAt = new Date().toISOString();
+      slot = this._getScheduleSlotById(slotId);
+      queueItem = this._getQueueItemById(queueItemId);
+      if (!slot || !queueItem) {
+        return { changed: false, waiting: true };
+      }
       const retryCount = (slot.retryCount || 0) + 1;
       const retryMinutes = diagnosis.retryable ? (RETRY_BACKOFF_MINUTES[retryCount - 1] ?? null) : null;
       slot.lastAttemptAt = attemptAt;
@@ -1018,6 +1114,7 @@ class BackendService {
     queueItem.nextRetryAt = '';
     queueItem.lastAttemptAt = attemptAt;
 
+    slot.assignedQueueItemId = queueItem.id;
     slot.status = 'facebook-scheduled';
     slot.facebookScheduledObjectId = queueItem.facebookScheduledObjectId;
     slot.facebookScheduledPostId = queueItem.facebookScheduledPostId;
@@ -1057,13 +1154,33 @@ class BackendService {
     const graphVersion = this.rendererState.settings?.graphVersion || 'v22.0';
     const scheduledPublishTime = Math.floor(getSlotPublishTimestamp(slot) / 1000);
     const message = queueItem.text || 'Omelette post';
-    const mediaPath = queueItem.finalMediaPath || queueItem.mediaPath || '';
+    const mediaPaths = getFinalMediaPaths(queueItem);
+    const mediaPath = mediaPaths[0] || '';
     if (queueItem.type === 'text') {
       return oauthClient.scheduleFeed({ pageId, accessToken: token, message, scheduledPublishTime, graphVersion });
     }
     if (queueItem.type === 'image') {
       if (!mediaPath) {
         throw new Error('Image queue items require a media file.');
+      }
+      if (mediaPaths.length > 1) {
+        const uploadedPhotos = await Promise.all(
+          mediaPaths.map((filePath) => oauthClient.uploadPhotoAttachment({ pageId, accessToken: token, filePath, graphVersion }))
+        );
+        const photoIds = uploadedPhotos
+          .map((payload) => String(payload?.id || payload?.post_id || '').trim())
+          .filter(Boolean);
+        if (photoIds.length !== mediaPaths.length) {
+          throw new Error('Facebook did not return attachment IDs for every selected image.');
+        }
+        return oauthClient.scheduleMultiPhotoFeed({
+          pageId,
+          accessToken: token,
+          message,
+          photoIds,
+          scheduledPublishTime,
+          graphVersion
+        });
       }
       return oauthClient.schedulePhoto({ pageId, accessToken: token, caption: message, filePath: mediaPath, scheduledPublishTime, graphVersion });
     }
@@ -1080,11 +1197,35 @@ class BackendService {
     const token = this.pageTokens.get(queueItem.pageId);
     const graphVersion = this.rendererState.settings?.graphVersion || 'v22.0';
     const message = queueItem.text || 'Omelette post';
-    const mediaPath = queueItem.finalMediaPath || queueItem.mediaPath || '';
+    const mediaPaths = getFinalMediaPaths(queueItem);
+    const mediaPath = mediaPaths[0] || '';
     if (!shouldUseLivePublish({ token })) {
       throw new Error('No live Page token available. Run Meta onboarding before Omelette can publish posts.');
     }
     if (queueItem.type === 'image' && mediaPath) {
+      if (mediaPaths.length > 1) {
+        const uploadedPhotos = await Promise.all(
+          mediaPaths.map((filePath) => oauthClient.uploadPhotoAttachment({
+            pageId: queueItem.pageId,
+            accessToken: token,
+            filePath,
+            graphVersion
+          }))
+        );
+        const photoIds = uploadedPhotos
+          .map((payload) => String(payload?.id || payload?.post_id || '').trim())
+          .filter(Boolean);
+        if (photoIds.length !== mediaPaths.length) {
+          throw new Error('Facebook did not return attachment IDs for every selected image.');
+        }
+        return oauthClient.publishMultiPhotoFeed({
+          pageId: queueItem.pageId,
+          accessToken: token,
+          message,
+          photoIds,
+          graphVersion
+        });
+      }
       return oauthClient.publishPhoto({ pageId: queueItem.pageId, accessToken: token, caption: message, filePath: mediaPath, graphVersion });
     }
     if (queueItem.type === 'video') {
@@ -1145,7 +1286,7 @@ class BackendService {
     const pageId = slot.pageId || queueItem.pageId;
     const token = this.pageTokens.get(pageId);
     const graphVersion = this.rendererState.settings?.graphVersion || 'v22.0';
-    const mediaPath = queueItem.finalMediaPath || queueItem.mediaPath || '';
+    const mediaPath = getPrimaryFinalMediaPath(queueItem);
     const payload = await oauthClient.publishRegularVideo({
       pageId,
       accessToken: token,
@@ -1157,8 +1298,12 @@ class BackendService {
     return { ok: true, payload };
   }
 
-  async _resolveFacebookScheduledSlot(slot) {
-    const queueItem = this.rendererState.queueItems.find((item) => item.id === slot.assignedQueueItemId);
+  async _resolveFacebookScheduledSlot(slotId) {
+    let slot = this._getScheduleSlotById(slotId);
+    if (!slot || !this._isFacebookScheduledSlotDue(slot)) {
+      return { waiting: true };
+    }
+    let queueItem = this._getQueueItemById(slot.assignedQueueItemId);
     if (!queueItem) {
       slot.status = 'failed';
       slot.errorMessage = 'Facebook scheduled this slot, but Omelette can no longer find the queued post record.';
@@ -1171,6 +1316,11 @@ class BackendService {
       return this._retryScheduledPostResolution(slot, queueItem, 'No live Page token available. Reconnect Meta before Omelette can check this scheduled post.');
     }
     const result = await this._resolveLiveFacebookPost(queueItem, slot, pageId, token);
+    slot = this._getScheduleSlotById(slotId);
+    queueItem = this._getQueueItemById(slot?.assignedQueueItemId || queueItem.id);
+    if (!slot || !queueItem) {
+      return { waiting: true };
+    }
     if (!result.ok) {
       return this._retryScheduledPostResolution(slot, queueItem, result.error);
     }
@@ -1319,282 +1469,6 @@ class BackendService {
     return Date.parse(item.nextFirstCommentRetryAt) <= Date.now();
   }
 
-  async _cleanupScheduledDerivative(queueItem, slot) {
-    if (queueItem.type !== 'image') {
-      return;
-    }
-    if (!(queueItem.facebookScheduledObjectId || queueItem.facebookScheduledPostId || slot.facebookScheduledObjectId || slot.facebookScheduledPostId)) {
-      return;
-    }
-    const derivativePath = String(queueItem.finalMediaPath || '').trim();
-    const originalPath = String(queueItem.mediaPath || '').trim();
-    if (!derivativePath || !originalPath || normalizePathForComparison(derivativePath) === normalizePathForComparison(originalPath)) {
-      return;
-    }
-    const managedDir = normalizePathForComparison(FRAME_RENDER_DIR);
-    const normalizedDerivative = normalizePathForComparison(derivativePath);
-    if (normalizedDerivative !== managedDir && !normalizedDerivative.startsWith(`${managedDir}${path.sep}`)) {
-      return;
-    }
-    await fs.promises.rm(derivativePath, { force: true });
-    queueItem.finalMediaPath = originalPath;
-  }
-
-  async _renderFrameToSvg(payload = {}, mode = 'preview') {
-    await this.ensureReady();
-    const inputPath = String(payload.inputPath || '').trim();
-    if (!inputPath) {
-      throw new Error('Choose an image before generating a frame.');
-    }
-    await fs.promises.access(inputPath, fs.constants.R_OK);
-    await fs.promises.mkdir(FRAME_RENDER_DIR, { recursive: true });
-
-    const settings = sanitizeFrameSettings(payload.settings || {});
-    const sourceSize = resolveSourceImageSize(inputPath);
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const baseName = safeOutputBaseName(inputPath);
-    const executionSeed = mode === 'preview'
-      ? (settings.recipeShuffleSeed || `${inputPath}:${settings.pattern_mode}:${settings.selectedPatternNames?.join(',')}:${settings.borderColors?.join(',')}:${settings.backgroundColors?.join(',')}:${settings.patternColors?.join(',')}`)
-      : (settings.recipeShuffleSeed || `${inputPath}:${timestamp}:${mode}:${Math.random()}`);
-    const recipeColors = resolveRecipeColors(settings, executionSeed);
-    const executionPatterns = resolveExecutionPatterns(settings, executionSeed);
-    const renderSettings = {
-      ...settings,
-      backgroundColor: recipeColors.backgroundColor,
-      borderColor: recipeColors.borderColor,
-      patternColor: recipeColors.patternColor,
-      patternColorSecondary: recipeColors.patternGradientColor
-    };
-    const renderGeometry = buildFrameGeometry(sourceSize, renderSettings);
-
-    const sourceDataUrl = await fileToDataUrl(inputPath);
-    const defs = [];
-    const body = [];
-    const usedPatternLabel = executionPatterns[0] || renderSettings.pattern_mode || 'circles';
-
-    body.push(`<rect width="${DEFAULT_FRAME_OUTPUT.width}" height="${DEFAULT_FRAME_OUTPUT.height}" fill="#FFFFFF" />`);
-
-    if (renderGeometry.backgroundBand > 0) {
-      defs.push(buildPatternMarkup(
-        usedPatternLabel,
-        DEFAULT_FRAME_OUTPUT.width,
-        DEFAULT_FRAME_OUTPUT.height,
-        renderSettings.patternColor,
-        renderSettings.patternDensity,
-        renderSettings.patternColorSecondary
-      ));
-      body.push(`<rect x="${renderGeometry.outerX}" y="${renderGeometry.outerY}" width="${renderGeometry.outerWidth}" height="${renderGeometry.outerHeight}" fill="${escapeXml(renderSettings.backgroundColor)}" />`);
-      body.push(`<rect x="${renderGeometry.outerX}" y="${renderGeometry.outerY}" width="${renderGeometry.outerWidth}" height="${renderGeometry.outerHeight}" fill="url(#${usedPatternLabel})" />`);
-      body.push(`<rect x="${renderGeometry.borderX}" y="${renderGeometry.borderY}" width="${renderGeometry.borderWidth}" height="${renderGeometry.borderHeight}" fill="#FFFFFF" />`);
-    }
-
-    if (renderGeometry.borderThickness > 0) {
-      body.push(`<rect x="${renderGeometry.borderX}" y="${renderGeometry.borderY}" width="${renderGeometry.borderWidth}" height="${renderGeometry.borderHeight}" fill="${escapeXml(renderSettings.borderColor)}" />`);
-    }
-
-    const imageClipId = `image-clip-${timestamp}`;
-    defs.push(`<clipPath id="${imageClipId}"><rect x="${renderGeometry.imageX}" y="${renderGeometry.imageY}" width="${renderGeometry.imageWidth}" height="${renderGeometry.imageHeight}" rx="4" ry="4" /></clipPath>`);
-    body.push(`<rect x="${renderGeometry.imageX}" y="${renderGeometry.imageY}" width="${renderGeometry.imageWidth}" height="${renderGeometry.imageHeight}" fill="#FFFFFF" />`);
-    body.push(`<image href="${sourceDataUrl}" x="${renderGeometry.imageX}" y="${renderGeometry.imageY}" width="${renderGeometry.imageWidth}" height="${renderGeometry.imageHeight}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${imageClipId})" />`);
-
-    const cornerAsset = this.frameMaker.cornerIcons.find((entry) => entry.id === renderSettings.cornerAssetId);
-    if (cornerAsset?.path) {
-      try {
-        const cornerDataUrl = await fileToDataUrl(cornerAsset.path);
-        const baseUnit = Math.min(renderGeometry.imageWidth, renderGeometry.imageHeight);
-        let iconSize = Math.max(28, baseUnit * (renderSettings.iconScalePercent / 100));
-        if (renderSettings.iconPlacement === 'all-out' && renderGeometry.backgroundBand > 0) {
-          iconSize = Math.min(iconSize, Math.max(24, renderGeometry.backgroundBand * 1.35));
-        }
-        const imageRight = renderGeometry.imageX + renderGeometry.imageWidth;
-        const imageBottom = renderGeometry.imageY + renderGeometry.imageHeight;
-        const outerRight = renderGeometry.outerX + renderGeometry.outerWidth;
-        const outerBottom = renderGeometry.outerY + renderGeometry.outerHeight;
-        let iconX = renderGeometry.imageX;
-        let iconY = renderGeometry.imageY;
-        const placement = renderGeometry.backgroundBand === 0 && renderSettings.iconPlacement !== 'all-in'
-          ? 'all-in'
-          : renderSettings.iconPlacement;
-
-        if (placement === 'half-overlap') {
-          iconX = renderSettings.iconCorner.includes('right') ? imageRight - iconSize / 2 : renderGeometry.imageX - iconSize / 2;
-          iconY = renderSettings.iconCorner.includes('bottom') ? imageBottom - iconSize / 2 : renderGeometry.imageY - iconSize / 2;
-        } else if (placement === 'all-out') {
-          iconX = renderSettings.iconCorner.includes('right') ? outerRight - iconSize : renderGeometry.outerX;
-          iconY = renderSettings.iconCorner.includes('bottom') ? outerBottom - iconSize : renderGeometry.outerY;
-        } else {
-          iconX = renderSettings.iconCorner.includes('right') ? imageRight - iconSize : renderGeometry.imageX;
-          iconY = renderSettings.iconCorner.includes('bottom') ? imageBottom - iconSize : renderGeometry.imageY;
-        }
-
-        body.push(
-          `<image href="${cornerDataUrl}" x="${iconX.toFixed(2)}" y="${iconY.toFixed(2)}" width="${iconSize.toFixed(2)}" height="${iconSize.toFixed(2)}" preserveAspectRatio="xMidYMid meet" opacity="${(renderSettings.iconOpacityPercent / 100).toFixed(3)}" />`
-        );
-      } catch {}
-    }
-
-    const svg = [
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${DEFAULT_FRAME_OUTPUT.width}" height="${DEFAULT_FRAME_OUTPUT.height}" viewBox="0 0 ${DEFAULT_FRAME_OUTPUT.width} ${DEFAULT_FRAME_OUTPUT.height}">`,
-      defs.length ? `<defs>${defs.join('')}</defs>` : '',
-      body.join(''),
-      '</svg>'
-    ].join('');
-
-    const suffix = mode === 'preview' ? 'preview' : 'saved';
-    const svgDataUrl = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
-    const renderedImage = nativeImage.createFromDataURL(svgDataUrl);
-    let outputPath = path.join(FRAME_RENDER_DIR, `${baseName}-${suffix}-${timestamp}.png`);
-    let outputFormat = 'png';
-    if (!renderedImage.isEmpty()) {
-      await fs.promises.writeFile(outputPath, renderedImage.toPNG());
-    } else {
-      outputPath = path.join(FRAME_RENDER_DIR, `${baseName}-${suffix}-${timestamp}.svg`);
-      outputFormat = 'svg';
-      await fs.promises.writeFile(outputPath, svg, 'utf8');
-    }
-    return {
-      outputPath,
-      outputFormat,
-      usedPattern: usedPatternLabel,
-      saved: mode !== 'preview',
-      settings: renderSettings
-    };
-  }
-
-  async previewFrame(payload) {
-    const result = await this._renderFrameToSvg(payload, 'preview');
-    await this.setFrameWorkingSettings(payload?.settings || {});
-    return result;
-  }
-
-  async processFrame(payload) {
-    const result = await this._renderFrameToSvg(payload, 'saved');
-    await this.setFrameWorkingSettings(payload?.settings || {});
-    return result;
-  }
-
-  async getFramePatterns() {
-    await this.ensureReady();
-    return this.frameMaker.patterns.map((pattern) => ({ ...pattern }));
-  }
-
-  async getFramePalettes() {
-    await this.ensureReady();
-    return this.frameMaker.palettes.map((palette) => ({ ...palette, colors: palette.colors.slice() }));
-  }
-
-  async getFrameGraphics(type) {
-    await this.ensureReady();
-    return this.frameMaker.listGraphics(type).map((entry) => ({ ...entry }));
-  }
-
-  async getFrameProfiles() {
-    await this.ensureReady();
-    return this.frameMaker.listProfiles().map((entry) => ({
-      ...entry,
-      settings: { ...entry.settings }
-    }));
-  }
-
-  async getFrameConfig() {
-    await this.ensureReady();
-    return this.frameMaker.snapshot();
-  }
-
-  async addFramePalette(name, colors) {
-    const palette = this.frameMaker.addPalette(name, colors);
-    await this.persistFrameState();
-    return palette;
-  }
-
-  async lockFramePalette(name) {
-    const palette = this.frameMaker.lockPalette(name);
-    await this.persistFrameState();
-    return palette;
-  }
-
-  async addFramePattern(name, description) {
-    const pattern = this.frameMaker.addPattern(name, description);
-    await this.persistFrameState();
-    return pattern;
-  }
-
-  async lockFramePattern(name) {
-    const pattern = this.frameMaker.lockPattern(name);
-    await this.persistFrameState();
-    return pattern;
-  }
-
-  async setSelectedFramePalette(name) {
-    const selected = this.frameMaker.setSelectedPalette(name);
-    await this.persistFrameState();
-    return selected;
-  }
-
-  async setSelectedFramePattern(name) {
-    const selected = this.frameMaker.setSelectedPattern(name);
-    await this.persistFrameState();
-    return selected;
-  }
-
-  async importFrameGraphics(type, assets) {
-    await this.ensureReady();
-    const imported = Array.isArray(assets)
-      ? assets.map((entry) => this.frameMaker.importGraphic(type, entry))
-      : [];
-    await this.persistFrameState();
-    return imported;
-  }
-
-  async setSelectedFrameGraphic(type, id) {
-    await this.ensureReady();
-    const selected = this.frameMaker.setSelectedGraphic(type, id);
-    await this.persistFrameState();
-    return selected;
-  }
-
-  async saveFrameProfile(name, settings) {
-    await this.ensureReady();
-    const profile = this.frameMaker.saveProfile(name, settings);
-    await this.persistFrameState();
-    return profile;
-  }
-
-  async setSelectedFrameProfile(id) {
-    await this.ensureReady();
-    const profile = this.frameMaker.setSelectedProfile(id);
-    await this.persistFrameState();
-    return profile;
-  }
-
-  async setFrameBuilderMode(mode) {
-    await this.ensureReady();
-    const builderMode = this.frameMaker.setBuilderMode(mode);
-    await this.persistFrameState();
-    return builderMode;
-  }
-
-  async setFrameWorkingSettings(settings) {
-    await this.ensureReady();
-    const nextSettings = this.frameMaker.setWorkingSettings(settings);
-    await this.persistFrameState();
-    return nextSettings;
-  }
-
-  async lockFrameProfile(id) {
-    await this.ensureReady();
-    const profile = this.frameMaker.lockProfile(id);
-    await this.persistFrameState();
-    return profile;
-  }
-
-  async persistFrameState() {
-    const snapshot = this.frameMaker.snapshot();
-    this.frameMakerState = snapshot;
-    await stateStore.saveFrameMakerState(snapshot);
-    return snapshot;
-  }
-
   async persistCommentState() {
     const snapshot = { fields: this.commentGenerator.snapshot() };
     this.commentState = snapshot;
@@ -1656,6 +1530,16 @@ class BackendService {
       await this.persistCommentState();
     }
     return removed;
+  }
+
+  async moveCommentField(fieldId, direction) {
+    await this.ensureReady();
+    await this._ensureCommentFields();
+    const moved = this.commentGenerator.moveBucket(fieldId, direction);
+    if (moved) {
+      await this.persistCommentState();
+    }
+    return moved;
   }
 
   async updateCommentEntry(fieldId, entryId, updates) {

@@ -25,6 +25,9 @@ const DEFAULT_SCOPES = [
 ];
 const DEFAULT_REDIRECT_URI = 'https://omelette-auth.rochelle-0c9.workers.dev/omelette/auth/callback';
 const DEFAULT_LOCAL_HANDOFF_URI = 'http://localhost:45120/omelette-auth-complete';
+const DEFAULT_HTTP_TIMEOUT_MS = 30_000;
+const UPLOAD_HTTP_TIMEOUT_MS = 5 * 60_000;
+const MAX_JSON_RESPONSE_BYTES = 5 * 1024 * 1024;
 
 function graphUrl(version, pathValue) {
   const safeVersion = version || FB_API_VERSION;
@@ -147,81 +150,112 @@ async function redeemHostedHandoff({ redirectUri, handoff, state }) {
   return sendFormRequest(target, params);
 }
 
-function fetchJson(url) {
-  const parsed = new URL(url);
-  return new Promise((resolve, reject) => {
-    const request = https.request(
-      {
-        hostname: parsed.hostname,
-        path: `${parsed.pathname}${parsed.search}`,
-        method: 'GET',
-        port: parsed.port || 443
-      },
-      response => {
-        let data = '';
-        response.on('data', chunk => {
-          data += chunk.toString();
-        });
-        response.on('end', () => {
-          let payload = {};
-          try {
-            payload = data ? JSON.parse(data) : {};
-          } catch (error) {
-            return reject(error);
-          }
-          if (response.statusCode >= 400 || payload.error) {
-            const error = new Error(payload.error?.message || `Facebook API ${response.statusCode}`);
-            error.payload = payload;
-            return reject(error);
-          }
-          resolve(payload);
-        });
-      }
-    );
-    request.on('error', reject);
-    request.end();
-  });
+function createHttpTimeoutError(timeoutMs) {
+  const error = new Error(`Facebook request timed out after ${Math.round(timeoutMs / 1000)} seconds.`);
+  error.code = 'OMELETTE_HTTP_TIMEOUT';
+  return error;
 }
 
-function sendFormRequest(url, formParams, method = 'POST') {
+function createHttpResponseTooLargeError(maxResponseBytes) {
+  const error = new Error(`Facebook response exceeded ${Math.round(maxResponseBytes / (1024 * 1024))} MB.`);
+  error.code = 'OMELETTE_HTTP_RESPONSE_TOO_LARGE';
+  return error;
+}
+
+function parseJsonPayload(buffer) {
+  if (!buffer || buffer.length === 0) {
+    return {};
+  }
+  return JSON.parse(buffer.toString('utf8'));
+}
+
+function buildGraphApiError(response, payload) {
+  const error = new Error(payload?.error?.message || `Facebook API ${response.statusCode}`);
+  error.payload = payload;
+  error.statusCode = response.statusCode;
+  return error;
+}
+
+function sendJsonRequest(url, {
+  method = 'GET',
+  headers = {},
+  body = null,
+  timeoutMs = DEFAULT_HTTP_TIMEOUT_MS,
+  maxResponseBytes = MAX_JSON_RESPONSE_BYTES
+} = {}) {
   const parsed = new URL(url);
-  const payload = formParams.toString();
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(error);
+    };
     const request = https.request(
       {
         hostname: parsed.hostname,
         path: `${parsed.pathname}${parsed.search}`,
         method,
         port: parsed.port || 443,
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Content-Length': Buffer.byteLength(payload)
-        }
+        headers
       },
       response => {
-        let data = '';
+        const chunks = [];
+        let totalBytes = 0;
         response.on('data', chunk => {
-          data += chunk.toString();
+          totalBytes += chunk.length;
+          if (totalBytes > maxResponseBytes) {
+            fail(createHttpResponseTooLargeError(maxResponseBytes));
+            request.destroy();
+            return;
+          }
+          chunks.push(chunk);
         });
         response.on('end', () => {
+          if (settled) {
+            return;
+          }
           let payload = {};
           try {
-            payload = data ? JSON.parse(data) : {};
+            payload = parseJsonPayload(Buffer.concat(chunks));
           } catch (error) {
-            return reject(error);
+            return fail(error);
           }
           if (response.statusCode >= 400 || payload.error) {
-            const error = new Error(payload.error?.message || `Facebook API ${response.statusCode}`);
-            error.payload = payload;
-            return reject(error);
+            return fail(buildGraphApiError(response, payload));
           }
+          settled = true;
           resolve(payload);
         });
       }
     );
-    request.on('error', reject);
-    request.write(payload);
+    request.setTimeout(timeoutMs, () => {
+      fail(createHttpTimeoutError(timeoutMs));
+      request.destroy();
+    });
+    request.on('error', fail);
+    if (body) {
+      request.write(body);
+    }
     request.end();
+  });
+}
+
+function fetchJson(url) {
+  return sendJsonRequest(url);
+}
+
+function sendFormRequest(url, formParams, method = 'POST') {
+  const payload = formParams.toString();
+  return sendJsonRequest(url, {
+    method,
+    body: payload,
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Content-Length': Buffer.byteLength(payload)
+    }
   });
 }
 
@@ -237,7 +271,6 @@ function mimeTypeForPath(filePath) {
 }
 
 function sendMultipartRequest(url, fields = {}, files = []) {
-  const parsed = new URL(url);
   const boundary = `----OmeletteBoundary${Date.now().toString(16)}`;
   const chunks = [];
 
@@ -262,87 +295,32 @@ function sendMultipartRequest(url, fields = {}, files = []) {
   chunks.push(Buffer.from(`--${boundary}--\r\n`));
   const payload = Buffer.concat(chunks);
 
-  return new Promise((resolve, reject) => {
-    const request = https.request(
-      {
-        hostname: parsed.hostname,
-        path: `${parsed.pathname}${parsed.search}`,
-        method: 'POST',
-        port: parsed.port || 443,
-        headers: {
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-          'Content-Length': payload.length
-        }
-      },
-      response => {
-        let data = '';
-        response.on('data', chunk => {
-          data += chunk.toString();
-        });
-        response.on('end', () => {
-          let parsedPayload = {};
-          try {
-            parsedPayload = data ? JSON.parse(data) : {};
-          } catch (error) {
-            return reject(error);
-          }
-          if (response.statusCode >= 400 || parsedPayload.error) {
-            const error = new Error(parsedPayload.error?.message || `Facebook API ${response.statusCode}`);
-            error.payload = parsedPayload;
-            return reject(error);
-          }
-          resolve(parsedPayload);
-        });
-      }
-    );
-    request.on('error', reject);
-    request.write(payload);
-    request.end();
+  return sendJsonRequest(url, {
+    method: 'POST',
+    body: payload,
+    timeoutMs: UPLOAD_HTTP_TIMEOUT_MS,
+    headers: {
+      'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      'Content-Length': payload.length
+    }
   });
 }
 
 function sendBinaryRequest(url, { accessToken, filePath } = {}) {
-  const parsed = new URL(url);
   return new Promise((resolve, reject) => {
     fs.promises.readFile(filePath).then((fileBuffer) => {
-      const request = https.request(
-        {
-          hostname: parsed.hostname,
-          path: `${parsed.pathname}${parsed.search}`,
-          method: 'POST',
-          port: parsed.port || 443,
-          headers: {
-            Authorization: `OAuth ${accessToken}`,
-            'Content-Type': 'application/octet-stream',
-            offset: '0',
-            file_size: String(fileBuffer.length),
-            'Content-Length': fileBuffer.length
-          }
-        },
-        response => {
-          let data = '';
-          response.on('data', chunk => {
-            data += chunk.toString();
-          });
-          response.on('end', () => {
-            let payload = {};
-            try {
-              payload = data ? JSON.parse(data) : {};
-            } catch (error) {
-              return reject(error);
-            }
-            if (response.statusCode >= 400 || payload.error) {
-              const error = new Error(payload.error?.message || `Facebook API ${response.statusCode}`);
-              error.payload = payload;
-              return reject(error);
-            }
-            resolve(payload);
-          });
+      resolve(sendJsonRequest(url, {
+        method: 'POST',
+        body: fileBuffer,
+        timeoutMs: UPLOAD_HTTP_TIMEOUT_MS,
+        headers: {
+          Authorization: `OAuth ${accessToken}`,
+          'Content-Type': 'application/octet-stream',
+          offset: '0',
+          file_size: String(fileBuffer.length),
+          'Content-Length': fileBuffer.length
         }
-      );
-      request.on('error', reject);
-      request.write(fileBuffer);
-      request.end();
+      }));
     }).catch(reject);
   });
 }
@@ -437,6 +415,18 @@ async function scheduleMultiPhotoFeed({ pageId, accessToken, message, photoIds =
     message,
     published: 'false',
     scheduled_publish_time: String(scheduledPublishTime)
+  });
+  photoIds.forEach((photoId, index) => {
+    params.append(`attached_media[${index}]`, JSON.stringify({ media_fbid: photoId }));
+  });
+  return sendFormRequest(target.toString(), params);
+}
+
+async function publishMultiPhotoFeed({ pageId, accessToken, message, photoIds = [], graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/feed`);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    message
   });
   photoIds.forEach((photoId, index) => {
     params.append(`attached_media[${index}]`, JSON.stringify({ media_fbid: photoId }));
@@ -635,6 +625,7 @@ module.exports = {
   publishPhoto,
   schedulePhoto,
   uploadPhotoAttachment,
+  publishMultiPhotoFeed,
   scheduleMultiPhotoFeed,
   startReelUpload,
   uploadReelVideo,
@@ -646,5 +637,11 @@ module.exports = {
   setCommentHidden,
   deleteComment,
   createReaction,
-  blockPageUser
+  blockPageUser,
+  _internal: {
+    DEFAULT_HTTP_TIMEOUT_MS,
+    MAX_JSON_RESPONSE_BYTES,
+    UPLOAD_HTTP_TIMEOUT_MS,
+    sendJsonRequest
+  }
 };

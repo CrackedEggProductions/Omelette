@@ -1,20 +1,12 @@
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-const { defaultPatterns, defaultWorkingSettings } = require('../../modules/frame-maker/frame-contract');
+const { resolveLegacyOmeletteDataDirs, resolveOmeletteDataDir } = require('../shared/data-paths');
 const { createDefaultArchiveSettings, normalizeArchiveSettings } = require('../shared/archive-settings');
 
 let writeChain = Promise.resolve();
-
-function resolveOmeletteDataDir() {
-  if (process.platform === 'win32' && process.env.APPDATA) {
-    return path.join(process.env.APPDATA, 'Omelette');
-  }
-  if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'Omelette');
-  }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'Omelette');
-}
+const MAX_ROLLING_BACKUPS = 48;
+const BACKUP_FILE_PREFIX = 'omelette-backup-';
+const CORRUPT_FILE_PREFIX = 'omelette-state-corrupt-';
 
 function resolveStoragePaths() {
   const defaultConfigDir = path.join(resolveOmeletteDataDir(), 'config');
@@ -54,6 +46,12 @@ function createDefaultRenderer() {
   };
 }
 
+function createDefaultCommentState() {
+  return {
+    fields: []
+  };
+}
+
 function sanitizeRendererSettings(settings = {}) {
   return {
     ...settings,
@@ -74,42 +72,50 @@ function sanitizeRendererSettings(settings = {}) {
   };
 }
 
-function createDefaultFrameState() {
-  return {
-    palettes: [],
-    patterns: defaultPatterns(),
-    backgrounds: [],
-    frames: [],
-    cornerIcons: [],
-    profiles: [],
-    selectedPalette: null,
-    selectedPattern: 'circles',
-    selectedBackgroundId: '',
-    selectedFrameId: '',
-    selectedCornerIconId: '',
-    selectedProfileId: '',
-    builderMode: 'basic',
-    workingSettings: defaultWorkingSettings()
-  };
-}
-
-function createDefaultCommentState() {
-  return {
-    fields: []
-  };
-}
-
 async function ensureDirs() {
   const { configDir, backupDir } = resolveStoragePaths();
   await fs.promises.mkdir(configDir, { recursive: true });
   await fs.promises.mkdir(backupDir, { recursive: true });
 }
 
+function createTimestampToken() {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
+function createCorruptStateError(stateFile, reason, cause) {
+  const error = new Error(reason);
+  error.code = 'OMELETTE_STATE_CORRUPT';
+  error.stateFile = stateFile;
+  if (cause) {
+    error.cause = cause;
+  }
+  return error;
+}
+
+function parseStateBuffer(buffer, stateFile) {
+  if (!buffer || buffer.length === 0) {
+    throw createCorruptStateError(stateFile, 'State file is empty.');
+  }
+  const allNuls = buffer.every((value) => value === 0);
+  if (allNuls) {
+    throw createCorruptStateError(stateFile, 'State file contains only NUL bytes.');
+  }
+  const raw = buffer.toString('utf8').replace(/^\uFEFF/, '');
+  if (!raw.trim()) {
+    throw createCorruptStateError(stateFile, 'State file does not contain valid JSON content.');
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    throw createCorruptStateError(stateFile, 'State file is not valid JSON.', error);
+  }
+}
+
 async function readStateFile() {
   const { stateFile } = resolveStoragePaths();
   try {
-    const raw = await fs.promises.readFile(stateFile, 'utf8');
-    return JSON.parse(raw);
+    const raw = await fs.promises.readFile(stateFile);
+    return parseStateBuffer(raw, stateFile);
   } catch (error) {
     if (error.code === 'ENOENT') {
       return null;
@@ -118,12 +124,120 @@ async function readStateFile() {
   }
 }
 
-async function writeStateFile(payload) {
+async function listJsonFiles(directoryPath) {
+  const entries = await fs.promises.readdir(directoryPath, { withFileTypes: true }).catch((error) => {
+    if (error.code === 'ENOENT') {
+      return [];
+    }
+    throw error;
+  });
+  const files = await Promise.all(entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+    .map(async (entry) => {
+      const filePath = path.join(directoryPath, entry.name);
+      const stats = await fs.promises.stat(filePath).catch(() => null);
+      return stats ? { path: filePath, mtimeMs: stats.mtimeMs, name: entry.name } : null;
+    }));
+  return files.filter(Boolean);
+}
+
+async function pruneRollingBackups() {
+  const { backupDir } = resolveStoragePaths();
+  const files = (await listJsonFiles(backupDir))
+    .filter((entry) => entry.name.startsWith(BACKUP_FILE_PREFIX))
+    .sort((left, right) => right.mtimeMs - left.mtimeMs);
+  const stale = files.slice(MAX_ROLLING_BACKUPS);
+  await Promise.all(stale.map((entry) => fs.promises.unlink(entry.path).catch(() => {})));
+}
+
+async function writeBackupSnapshot(payload) {
+  await ensureDirs();
+  const { backupDir } = resolveStoragePaths();
+  const backupPath = path.join(backupDir, `${BACKUP_FILE_PREFIX}${createTimestampToken()}.json`);
+  await fs.promises.writeFile(backupPath, JSON.stringify(payload, null, 2), 'utf8');
+  await pruneRollingBackups();
+  return backupPath;
+}
+
+async function preserveCorruptStateFile() {
+  await ensureDirs();
+  const { stateFile, backupDir } = resolveStoragePaths();
+  const destination = path.join(backupDir, `${CORRUPT_FILE_PREFIX}${createTimestampToken()}.bin`);
+  await fs.promises.copyFile(stateFile, destination).catch(() => {});
+  return destination;
+}
+
+async function collectRecoveryCandidates() {
+  const { configDir, stateFile, backupDir } = resolveStoragePaths();
+  const candidateEntries = [];
+  const knownPaths = new Set([path.resolve(stateFile)]);
+
+  const addCandidatePath = async (candidatePath) => {
+    if (!candidatePath) {
+      return;
+    }
+    const resolved = path.resolve(candidatePath);
+    if (knownPaths.has(resolved)) {
+      return;
+    }
+    const stats = await fs.promises.stat(resolved).catch(() => null);
+    if (!stats || !stats.isFile()) {
+      return;
+    }
+    knownPaths.add(resolved);
+    candidateEntries.push({ path: resolved, mtimeMs: stats.mtimeMs, name: path.basename(resolved) });
+  };
+
+  const backupFiles = await listJsonFiles(backupDir);
+  for (const entry of backupFiles) {
+    await addCandidatePath(entry.path);
+  }
+
+  const configFiles = (await listJsonFiles(configDir))
+    .filter((entry) => entry.name !== path.basename(stateFile) && entry.name.includes('state'));
+  for (const entry of configFiles) {
+    await addCandidatePath(entry.path);
+  }
+
+  for (const legacyDir of resolveLegacyOmeletteDataDirs()) {
+    await addCandidatePath(path.join(legacyDir, 'config', 'omelette-state.json'));
+    await addCandidatePath(path.join(legacyDir, 'config', 'omlette-state.json'));
+  }
+
+  return candidateEntries.sort((left, right) =>
+    (right.mtimeMs - left.mtimeMs) ||
+    String(right.name || right.path).localeCompare(String(left.name || left.path))
+  );
+}
+
+async function restoreFromLatestValidBackup(corruptionError) {
+  const candidates = await collectRecoveryCandidates();
+  const corruptCopyPath = await preserveCorruptStateFile();
+
+  for (const candidate of candidates) {
+    try {
+      const raw = await fs.promises.readFile(candidate.path);
+      const parsed = parseStateBuffer(raw, candidate.path);
+      const normalized = normalizeFullState(parsed);
+      await writeStateFile(normalized, { backup: false });
+      await writeBackupSnapshot(normalized);
+      return normalized;
+    } catch {}
+  }
+
+  corruptionError.corruptCopyPath = corruptCopyPath;
+  throw corruptionError;
+}
+
+async function writeStateFile(payload, options = {}) {
   await ensureDirs();
   const { stateFile } = resolveStoragePaths();
   const tempPath = `${stateFile}.tmp`;
   await fs.promises.writeFile(tempPath, JSON.stringify(payload, null, 2), 'utf8');
   await fs.promises.rename(tempPath, stateFile);
+  if (options.backup !== false) {
+    await writeBackupSnapshot(payload);
+  }
 }
 
 function normalizeFullState(candidate) {
@@ -143,26 +257,6 @@ function normalizeFullState(candidate) {
           scheduleSlots: Array.isArray(candidate.renderer.scheduleSlots) ? candidate.renderer.scheduleSlots : []
         }
       : createDefaultRenderer(),
-    frameMaker: candidate?.frameMaker && typeof candidate.frameMaker === 'object'
-      ? {
-          ...createDefaultFrameState(),
-          ...candidate.frameMaker,
-          palettes: Array.isArray(candidate.frameMaker.palettes) ? candidate.frameMaker.palettes : [],
-          patterns: Array.isArray(candidate.frameMaker.patterns) && candidate.frameMaker.patterns.length
-            ? candidate.frameMaker.patterns
-            : createDefaultFrameState().patterns,
-          backgrounds: Array.isArray(candidate.frameMaker.backgrounds) ? candidate.frameMaker.backgrounds : [],
-          frames: Array.isArray(candidate.frameMaker.frames) ? candidate.frameMaker.frames : [],
-          cornerIcons: Array.isArray(candidate.frameMaker.cornerIcons) ? candidate.frameMaker.cornerIcons : [],
-          profiles: Array.isArray(candidate.frameMaker.profiles) ? candidate.frameMaker.profiles : [],
-          workingSettings: candidate.frameMaker.workingSettings && typeof candidate.frameMaker.workingSettings === 'object'
-            ? {
-                ...createDefaultFrameState().workingSettings,
-                ...candidate.frameMaker.workingSettings
-              }
-            : createDefaultFrameState().workingSettings
-        }
-      : createDefaultFrameState(),
     commentGenerator: candidate?.commentGenerator && typeof candidate.commentGenerator === 'object'
       ? {
           fields: Array.isArray(candidate.commentGenerator.fields)
@@ -183,7 +277,7 @@ function enqueueWrite(task) {
 
 async function updateFullState(updater) {
   return enqueueWrite(async () => {
-    const current = normalizeFullState(await readStateFile());
+    const current = await loadFullState();
     const next = normalizeFullState(await updater(current));
     await writeStateFile(next);
     return next;
@@ -191,7 +285,15 @@ async function updateFullState(updater) {
 }
 
 async function loadFullState() {
-  const existingRaw = await readStateFile();
+  let existingRaw;
+  try {
+    existingRaw = await readStateFile();
+  } catch (error) {
+    if (error.code !== 'OMELETTE_STATE_CORRUPT') {
+      throw error;
+    }
+    return restoreFromLatestValidBackup(error);
+  }
   const existing = normalizeFullState(existingRaw);
   if (!existingRaw) {
     await writeStateFile(existing);
@@ -212,19 +314,6 @@ async function saveRendererState(renderer) {
   return state.renderer;
 }
 
-async function loadFrameMakerState() {
-  const state = await loadFullState();
-  return state.frameMaker;
-}
-
-async function saveFrameMakerState(frameMaker) {
-  const state = await updateFullState((current) => ({
-    ...current,
-    frameMaker: frameMaker || createDefaultFrameState()
-  }));
-  return state.frameMaker;
-}
-
 async function loadCommentState() {
   const state = await loadFullState();
   return state.commentGenerator;
@@ -239,12 +328,8 @@ async function saveCommentState(commentState) {
 }
 
 async function exportBackup() {
-  await ensureDirs();
-  const { backupDir } = resolveStoragePaths();
   const current = await loadFullState();
-  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupPath = path.join(backupDir, `omelette-backup-${timestamp}.json`);
-  await fs.promises.writeFile(backupPath, JSON.stringify(current, null, 2));
+  const backupPath = await writeBackupSnapshot(current);
   return { path: backupPath };
 }
 
@@ -265,7 +350,7 @@ async function importBackup(backupPath) {
   if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
     throw new Error('Backup file is not valid Omelette state.');
   }
-  const hasKnownSection = ['renderer', 'frameMaker', 'commentGenerator'].some((key) => key in parsedJson);
+  const hasKnownSection = ['renderer', 'commentGenerator'].some((key) => key in parsedJson);
   if (!hasKnownSection) {
     throw new Error('Backup file is missing Omelette state sections.');
   }
@@ -277,8 +362,6 @@ async function importBackup(backupPath) {
 module.exports = {
   loadRendererState,
   saveRendererState,
-  loadFrameMakerState,
-  saveFrameMakerState,
   loadCommentState,
   saveCommentState,
   exportBackup,

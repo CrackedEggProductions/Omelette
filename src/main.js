@@ -2,10 +2,18 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, Tray, shell } = require('elec
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { configureElectronUserData } = require('./shared/data-paths');
 const { buildArchiveRuntimeSettings } = require('./shared/archive-settings');
+const { assertArchiveDirectoryContentsSafe } = require('./backend/archive-safety');
 const stateStore = require('./backend/state-store');
 const BackendService = require('./backend/service');
-const frameContract = require('../modules/frame-maker/frame-contract');
+
+configureElectronUserData(app);
+
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+}
 
 let mainWindow = null;
 let devLogWindow = null;
@@ -13,6 +21,7 @@ let replyManagerWindow = null;
 let helpWindow = null;
 let tray = null;
 let backendService = null;
+let isQuitting = false;
 const devLogBuffer = [];
 const DEV_LOG_WINDOW_ENABLED = false;
 const HELP_PAGES = {
@@ -40,8 +49,6 @@ const BACKEND_METHODS = Object.freeze({
   testConnection: (backend) => backend.testConnection(),
   testAllConnections: (backend) => backend.testAllConnections(),
   fetchMetricsOverview: (backend, payload) => backend.fetchMetricsOverview(payload),
-  previewFrame: (backend, payload) => backend.previewFrame(payload),
-  processFrame: (backend, payload) => backend.processFrame(payload),
   generateComment: (backend, payload) => backend.generateComment(payload),
   'onboarding.configure': (backend, payload) => backend.configureOnboarding(payload),
   'onboarding.startWizard': (backend, payload) => backend.startOnboardingWizard(payload),
@@ -49,27 +56,11 @@ const BACKEND_METHODS = Object.freeze({
   'onboarding.saveSelection': (backend, payload) => backend.saveOnboardingPageSelection(payload),
   'onboarding.getConfig': (backend) => backend.getOnboardingConfig(),
   'onboarding.getDiagnostics': (backend) => backend.getOnboardingDiagnostics(),
-  'frameMaker.getConfig': (backend) => backend.getFrameConfig(),
-  'frameMaker.getPatterns': (backend) => backend.getFramePatterns(),
-  'frameMaker.getPalettes': (backend) => backend.getFramePalettes(),
-  'frameMaker.getGraphics': (backend, type) => backend.getFrameGraphics(type),
-  'frameMaker.getProfiles': (backend) => backend.getFrameProfiles(),
-  'frameMaker.addPalette': (backend, name, colors) => backend.addFramePalette(name, colors),
-  'frameMaker.lockPalette': (backend, name) => backend.lockFramePalette(name),
-  'frameMaker.addPattern': (backend, name, description) => backend.addFramePattern(name, description),
-  'frameMaker.lockPattern': (backend, name) => backend.lockFramePattern(name),
-  'frameMaker.setSelectedPalette': (backend, name) => backend.setSelectedFramePalette(name),
-  'frameMaker.setSelectedPattern': (backend, name) => backend.setSelectedFramePattern(name),
-  'frameMaker.setSelectedGraphic': (backend, type, id) => backend.setSelectedFrameGraphic(type, id),
-  'frameMaker.setBuilderMode': (backend, mode) => backend.setFrameBuilderMode(mode),
-  'frameMaker.setWorkingSettings': (backend, settings) => backend.setFrameWorkingSettings(settings),
-  'frameMaker.saveProfile': (backend, name, settings) => backend.saveFrameProfile(name, settings),
-  'frameMaker.setSelectedProfile': (backend, id) => backend.setSelectedFrameProfile(id),
-  'frameMaker.lockProfile': (backend, id) => backend.lockFrameProfile(id),
   'commentGenerator.getFields': (backend) => backend.getCommentFields(),
   'commentGenerator.addField': (backend, name, entries) => backend.addCommentField(name, entries),
   'commentGenerator.updateField': (backend, fieldId, updates) => backend.updateCommentField(fieldId, updates),
   'commentGenerator.removeField': (backend, fieldId) => backend.removeCommentField(fieldId),
+  'commentGenerator.moveField': (backend, fieldId, direction) => backend.moveCommentField(fieldId, direction),
   'commentGenerator.addEntry': (backend, fieldId, entry) => backend.addCommentEntry(fieldId, entry),
   'commentGenerator.updateEntry': (backend, fieldId, entryId, updates) => backend.updateCommentEntry(fieldId, entryId, updates),
   'commentGenerator.removeEntry': (backend, fieldId, entryId) => backend.removeCommentEntry(fieldId, entryId)
@@ -80,15 +71,6 @@ function getBackendService() {
     backendService = new BackendService();
   }
   return backendService;
-}
-
-function getFrameMakerDefaults() {
-  return {
-    aliases: { ...frameContract.LEGACY_PATTERN_ALIASES },
-    families: frameContract.defaultPatternFamilies(),
-    patterns: frameContract.defaultPatterns(),
-    workingSettings: frameContract.defaultWorkingSettings()
-  };
 }
 
 function resolveAppIconPath() {
@@ -205,6 +187,10 @@ function showMainWindow() {
   return window;
 }
 
+app.on('second-instance', () => {
+  showMainWindow();
+});
+
 function installDevLogMirrors() {
   const originalLog = console.log.bind(console);
   const originalError = console.error.bind(console);
@@ -271,9 +257,8 @@ function createDevLogWindow() {
 async function logBootstrap() {
   console.log('Omelette bootstrap starting...');
   try {
-    const [rendererState, frameState, commentState] = await Promise.all([
+    const [rendererState, commentState] = await Promise.all([
       stateStore.loadRendererState(),
-      stateStore.loadFrameMakerState(),
       stateStore.loadCommentState()
     ]);
     console.log('Existing renderer configuration:', {
@@ -292,9 +277,8 @@ async function logBootstrap() {
     } else {
       console.log('Meta App credentials detected. Run onboarding.startWizard() to open the OAuth browser flow.');
     }
-    console.log('Frame Maker palettes sample:', frameState.palettes);
     console.log('Comment generator schema sample:', commentState.fields || commentState);
-    console.log('Omelette ready for Meta onboarding, frame maker, and comment generator wiring.');
+    console.log('Omelette ready for Meta onboarding and comment generator wiring.');
   } catch (error) {
     console.error('Failed to log bootstrap state:', error);
   }
@@ -443,13 +427,6 @@ function buildApplicationMenu() {
           click: () => {
             createHelpWindow(HELP_PAGES.releaseNotes);
           }
-        },
-        { type: 'separator' },
-        {
-          label: 'Project Website',
-          click: () => {
-            openExternalSafe('https://github.com/EbonRose42/Omlette').catch(() => {});
-          }
         }
       ]
     }
@@ -481,6 +458,23 @@ function createWindow() {
   mainWindow.webContents.on('did-fail-load', (_event, code, description, url) => {
     appendDevLog('error', 'Window failed to load', { code, description, url });
   });
+  mainWindow.on('close', (event) => {
+    if (isQuitting) {
+      return;
+    }
+    event.preventDefault();
+    mainWindow.hide();
+  });
+  mainWindow.on('minimize', (event) => {
+    if (isQuitting) {
+      return;
+    }
+    event.preventDefault();
+    mainWindow.hide();
+  });
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
   return mainWindow;
 }
@@ -502,6 +496,7 @@ function createTray() {
       {
         label: 'Quit',
         click: () => {
+          isQuitting = true;
           app.quit();
         }
       }
@@ -621,44 +616,26 @@ function getArchiveDialogStartPath(currentDirectory = '') {
   return app.getPath('documents');
 }
 
-async function ensureFrameAssetDirectory(type) {
-  const assetDirectory = path.join(app.getPath('userData'), 'frame-maker-assets', type);
-  await fs.promises.mkdir(assetDirectory, { recursive: true });
-  return assetDirectory;
-}
-
-async function importFrameGraphics(type, filePaths = []) {
-  const assetDirectory = await ensureFrameAssetDirectory(type);
-  const imported = [];
-  for (const sourcePath of filePaths) {
-    if (!sourcePath) {
-      continue;
-    }
-    const extension = path.extname(sourcePath);
-    const base = path.basename(sourcePath, extension);
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const destinationPath = path.join(assetDirectory, `${base}-${stamp}${extension}`);
-    await fs.promises.copyFile(sourcePath, destinationPath);
-    imported.push({
-      name: path.basename(sourcePath),
-      path: destinationPath,
-      source: 'imported',
-      uploadedAt: new Date().toISOString()
-    });
-  }
-  return imported;
-}
-
 async function ensureDirectory(directoryPath) {
   await fs.promises.mkdir(directoryPath, { recursive: true });
 }
 
-function normalizeArchiveOptions(archiveOptions = {}) {
+function normalizeArchiveOptions(archiveOptions = {}, operationName = 'archive operation') {
   const normalized = buildArchiveRuntimeSettings(archiveOptions, getBasicArchiveDirectory());
   return {
     ...normalized,
-    directory: validateArchiveDirectory(normalized.directory)
+    directory: validateArchiveDirectory(normalized.directory, operationName)
   };
+}
+
+async function normalizePersistedArchiveOptions(operationName = 'archive operation', options = {}) {
+  const rendererState = await stateStore.loadRendererState();
+  const archive = rendererState?.settings?.archive || {};
+  const normalized = normalizeArchiveOptions(archive, operationName);
+  if (options.requireEnabled && !normalized.enabled) {
+    throw new Error('Archive mode must be enabled before running this archive operation.');
+  }
+  return normalized;
 }
 
 function buildArchiveFileName(sourcePath) {
@@ -681,7 +658,10 @@ async function moveFileSafe(sourcePath, destinationPath) {
 }
 
 async function archiveSelectedFiles(filePaths, archiveOptions = {}) {
-  const normalized = await maybeAutoClearArchive(archiveOptions);
+  const normalized = await maybeAutoClearArchive(archiveOptions, { usePersistedSettings: true });
+  if (!normalized.enabled) {
+    throw new Error('Archive mode must be enabled before media can be archived.');
+  }
   const { directory, mode } = normalized;
   await ensureDirectory(directory);
   const processedPaths = [];
@@ -742,8 +722,10 @@ async function walkArchive(directory) {
   return { fileCount, totalBytes };
 }
 
-async function maybeAutoClearArchive(archiveOptions = {}) {
-  const normalized = normalizeArchiveOptions(archiveOptions);
+async function maybeAutoClearArchive(archiveOptions = {}, options = {}) {
+  const normalized = options.usePersistedSettings
+    ? await normalizePersistedArchiveOptions('archive auto-clear')
+    : normalizeArchiveOptions(archiveOptions, 'archive auto-clear');
   if (!normalized.enabled || normalized.profile !== 'advanced' || normalized.autoClearDays < 1) {
     return normalized;
   }
@@ -758,6 +740,7 @@ async function maybeAutoClearArchive(archiveOptions = {}) {
     return normalized;
   }
   await ensureDirectory(normalized.directory);
+  await assertArchiveDirectoryContentsSafe(normalized.directory);
   const entries = await fs.promises.readdir(normalized.directory, { withFileTypes: true }).catch((error) => {
     if (error.code === 'ENOENT') {
       return [];
@@ -776,7 +759,7 @@ async function maybeAutoClearArchive(archiveOptions = {}) {
 }
 
 async function getArchiveInfo(archiveOptions = {}) {
-  const normalized = await maybeAutoClearArchive(archiveOptions);
+  const normalized = await maybeAutoClearArchive(archiveOptions, { usePersistedSettings: true });
   const { directory, enabled, mode, profile, autoClearDays, lastAutoClearAt, didAutoClear } = normalized;
   if (enabled) {
     await ensureDirectory(directory);
@@ -796,10 +779,11 @@ async function getArchiveInfo(archiveOptions = {}) {
   };
 }
 
-async function clearArchive(archiveOptions = {}) {
-  const normalized = normalizeArchiveOptions(archiveOptions);
+async function clearArchive() {
+  const normalized = await normalizePersistedArchiveOptions('archive clear', { requireEnabled: true });
   const directory = normalized.directory;
   await ensureDirectory(directory);
+  await assertArchiveDirectoryContentsSafe(directory);
   const entries = await fs.promises.readdir(directory, { withFileTypes: true });
   await Promise.all(entries.map(async (entry) => {
     const entryPath = path.join(directory, entry.name);
@@ -875,9 +859,6 @@ ipcMain.handle('archive:select-directory', (event, currentDirectory = '') => {
 
 ipcMain.handle('archive:get-info', async (_event, archiveOptions = {}) => getArchiveInfo(archiveOptions));
 ipcMain.handle('archive:clear', async (_event, archiveOptions = {}) => clearArchive(archiveOptions));
-ipcMain.on('runtime:get-frame-maker-defaults', (event) => {
-  event.returnValue = getFrameMakerDefaults();
-});
 ipcMain.handle('backend:invoke', async (_event, methodName, args = []) => {
   const handler = BACKEND_METHODS[String(methodName || '')];
   if (!handler) {
@@ -890,23 +871,6 @@ ipcMain.handle('reply-manager:open-window', () => {
   createReplyManagerWindow();
   return { ok: true };
 });
-ipcMain.handle('frame:import-graphics', async (event, type = 'background') => {
-  const parentWindow = BrowserWindow.fromWebContents(event.sender) || undefined;
-  const result = await dialog.showOpenDialog(parentWindow, {
-    title: `Import ${type} graphic${type === 'corner' ? '' : 's'}`,
-    properties: ['openFile', 'multiSelections'],
-    filters: [
-      { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'svg'] }
-    ],
-    defaultPath: app.getPath('pictures')
-  });
-  if (result.canceled || result.filePaths.length === 0) {
-    return { canceled: true, assets: [] };
-  }
-  const copiedAssets = await importFrameGraphics(type, result.filePaths);
-  const assets = await getBackendService().importFrameGraphics(type, copiedAssets);
-  return { canceled: false, assets };
-});
 
 installDevLogMirrors();
 process.on('uncaughtException', (error) => {
@@ -917,6 +881,9 @@ process.on('unhandledRejection', (reason) => {
 });
 
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) {
+    return;
+  }
   Menu.setApplicationMenu(buildApplicationMenu());
   if (DEV_LOG_WINDOW_ENABLED) {
     createDevLogWindow();
@@ -937,7 +904,11 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && isQuitting) {
     app.quit();
   }
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
 });

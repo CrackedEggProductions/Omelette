@@ -3,13 +3,13 @@
 ## Purpose
 
 This plan reflects the current sequencing for Omelette.
-The app is no longer in early scaffolding for Frame Maker or Comment Generator.
+The app is no longer in early scaffolding for Comment Generator.
 It is now in a tuning and hardening phase, with Meta token onboarding intentionally deferred until the end.
 
 ## Current Product Direction
 
 Omelette remains the Cracked Egg Productions follow-up to AuntieBee.
-It keeps the scheduler/calendar core, adds Frame Maker and Comment Generator controls around that core, and will only tackle the full Meta onboarding/token flow after the local app experience is stable.
+It keeps the scheduler/calendar core, adds Comment Generator controls around that core, and will only tackle the full Meta onboarding/token flow after the local app experience is stable.
 
 ## Current Phase
 
@@ -19,18 +19,17 @@ That means the priority order is now:
 
 1. tune the existing local app flows
 2. harden persistence and user experience
-3. verify integration between scheduler, Frame Maker, and Comment Generator
+3. verify integration between scheduler and Comment Generator
 4. leave Meta token onboarding until last
 
 ## Hardening Baseline
 
 The current hardening baseline now includes:
 
-- shared Frame Maker defaults/contracts
 - repo-safe basic Archive behaviour
 - isolated state-store paths for tests
 - `npm test` and `npm run verify`
-- shared archive/publish/frame-render workflow helpers
+- shared archive and publish workflow helpers
 
 This baseline is not the end state.
 It is the minimum footing Omelette needed before more workflow work.
@@ -41,16 +40,6 @@ It is the minimum footing Omelette needed before more workflow work.
 
 - queue, calendar, editor, and publish/simulate flows exist in the app
 - current work should assume the scheduler is present and usable enough to tune rather than rebuild
-
-### Frame Maker
-
-- builder UI exists
-- border thickness is already a slider
-- jitter toggle already exists
-- live preview wiring exists
-- saved/generated frame rendering exists in the backend
-- profile and working-setting persistence already exist
-- imported asset support exists for backgrounds, frames, and corner graphics
 
 ### Comment Generator
 
@@ -68,18 +57,7 @@ It is the minimum footing Omelette needed before more workflow work.
 
 ## Immediate Priorities
 
-### 1. Tune Frame Maker
-
-Focus on:
-
-- preview accuracy versus saved output
-- geometry and spacing quality
-- pattern quality and visual balance
-- imported asset behaviour across sessions
-- profile usability and settings clarity
-- eliminating awkward or redundant controls
-
-### 2. Tune Comment Generator
+### 1. Tune Comment Generator
 
 Focus on:
 
@@ -89,7 +67,7 @@ Focus on:
 - scheduler integration edge cases
 - naming, ordering, and inclusion behaviour
 
-### 3. Harden local app behaviour
+### 2. Harden local app behaviour
 
 Focus on:
 
@@ -99,12 +77,12 @@ Focus on:
 - archive/backup/import-export sanity
 - reducing brittle UI behaviour before adding more product surface
 
-### 4. Refresh documentation as reality changes
+### 3. Refresh documentation as reality changes
 
 - keep the written state aligned with implemented behaviour
 - remove stale notes rather than stacking new ones on top
 
-### 5. Meta onboarding last
+### 4. Meta onboarding last
 
 When the app is tuned and stable, return to:
 
@@ -117,8 +95,6 @@ When the app is tuned and stable, return to:
 
 The following older assumptions should be treated as outdated:
 
-- Frame Maker is not merely preview-only planning work anymore
-- border-thickness slider and jitter toggle are not future scope items anymore
 - Meta onboarding is not the next milestone
 - the project should not be described as mostly scaffold-stage
 
@@ -126,7 +102,6 @@ The following older assumptions should be treated as outdated:
 
 - some current repo changes are still uncommitted, so the app is mid-stream rather than at a settled release point
 - docs may drift quickly if tuning decisions keep happening only in code
-- imported asset persistence and render consistency still need practical verification
 - the Meta onboarding code may need re-evaluation later because it is being deferred while the rest of the app evolves
 
 ## Working Rule

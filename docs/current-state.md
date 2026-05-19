@@ -2,7 +2,7 @@
 
 ## Summary
 
-Omelette is a working Electron app with a scheduler, queue/editor flows, Frame Maker tooling, Comment Generator tooling, archive handling, local persistence, and partial onboarding infrastructure already in place.
+Omelette is a working Electron app with a scheduler, queue/editor flows, Comment Generator tooling, archive handling, local persistence, and partial onboarding infrastructure already in place.
 
 The practical question is no longer "can these modules exist?"
 The practical question is "how stable, testable, and maintainable are the flows that already exist?"
@@ -15,8 +15,6 @@ Deferred until last: Meta token onboarding completion and rollout.
 
 ## Hardening Baseline Landed
 
-- Frame Maker defaults and pattern metadata now have a shared contract source
-- preload exposes that shared frame metadata to the renderer
 - basic Archive mode now targets Omelette's app-data folder instead of polluting the repo
 - repo ignores `Archive/` if an older local Archive folder still exists beside the code
 - the state-store supports isolated config paths for tests
@@ -29,11 +27,9 @@ Deferred until last: Meta token onboarding completion and rollout.
 
 - archive normalization now lives in a shared helper used by renderer, main, and state-store code
 - publish policy now lives in an explicit backend helper instead of being buried in the service class
-- frame render geometry, jitter, and pattern-markup logic now live in a dedicated frame-render helper
 - workflow tests now cover:
   - archive normalization
   - publish simulation policy
-  - frame render geometry and settings sanitization
   - backup/import state flow
 
 ## Implemented Areas
@@ -42,7 +38,7 @@ Deferred until last: Meta token onboarding completion and rollout.
 
 - Electron main process, preload bridge, and renderer app are present
 - state persistence is handled through backend storage rather than ad hoc renderer-only state
-- smoke coverage exists for the pure Comment Generator, Frame Maker, and state-store layers
+- smoke coverage exists for the Comment Generator, scheduler backend, and state-store layers
 
 ### Scheduler
 
@@ -50,13 +46,6 @@ Deferred until last: Meta token onboarding completion and rollout.
 - calendar and editor flows exist
 - publish-now flow exists, including local simulation paths when live token conditions are not available
 - metrics and status surfaces exist in the UI
-
-### Frame Maker
-
-- builder controls exist in the renderer
-- live preview and saved output paths exist
-- settings, profiles, and imported assets persist
-- current work is about preview fidelity, output quality, and reducing duplicated logic across layers
 
 ### Comment Generator
 

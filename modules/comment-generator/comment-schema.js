@@ -121,6 +121,20 @@ class CommentGenerator {
     return true;
   }
 
+  moveBucket(bucketId, direction = 0) {
+    const index = this.buckets.findIndex((entry) => entry.id === Number(bucketId));
+    const targetIndex = index + Number(direction || 0);
+    if (index < 0 || targetIndex < 0 || targetIndex >= this.buckets.length) {
+      return null;
+    }
+    const reordered = this.buckets.slice();
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(targetIndex, 0, moved);
+    this.buckets = reordered;
+    this._resequenceBuckets();
+    return moved;
+  }
+
   addEntry(bucketId, entry = {}) {
     const bucket = this.buckets.find((candidate) => candidate.id === Number(bucketId));
     if (!bucket) {

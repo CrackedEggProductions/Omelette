@@ -1,6 +1,6 @@
 # Omelette
 
-Omelette is Cracked Egg Productions' local-first scheduling app. The scheduler, Frame Maker, Comment Generator, archive handling, metrics view, and local persistence are already in the repo; the project is no longer in scaffold-stage.
+Omelette is Cracked Egg Productions' local-first scheduling app. The scheduler, Comment Generator, archive handling, metrics view, and local persistence are already in the repo; the project is no longer in scaffold-stage.
 
 ## Current Status
 
@@ -11,7 +11,7 @@ Omelette is Cracked Egg Productions' local-first scheduling app. The scheduler, 
 ## Verification
 
 - `npm run check` runs syntax checks across the main app files.
-- `npm test` runs smoke tests for the Comment Generator, Frame Maker, and state-store layers.
+- `npm test` runs smoke tests for the Comment Generator, scheduler backend, and state-store layers.
 - `npm run verify` runs both checks together.
 - `npm run build:win` writes the packaged Windows app to `dist/`.
 
