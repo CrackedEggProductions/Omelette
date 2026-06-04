@@ -21,6 +21,7 @@ const FACEBOOK_SCHEDULE_AHEAD_DAYS = 29;
 const FACEBOOK_SCHEDULE_AHEAD_MS = FACEBOOK_SCHEDULE_AHEAD_DAYS * 24 * 60 * 60_000;
 const RETRY_BACKOFF_MINUTES = [1, 5, 15, 60];
 const COMMENT_RETRY_BACKOFF_MINUTES = [1, 2, 5, 10, 15, 30];
+const STORY_RETRY_BACKOFF_MINUTES = [1, 2, 5, 10, 15, 30];
 const NO_QUEUED_CONTENT_MESSAGE = 'This slot came due with no queued content.';
 
 function isImagePath(filePath) {
@@ -69,6 +70,32 @@ function getPrimaryFinalMediaPath(item = {}) {
   return getFinalMediaPaths(item)[0] || '';
 }
 
+function buildSyntheticFacebookPostId(pageId, objectId) {
+  const normalizedPageId = String(pageId || '').trim();
+  const normalizedObjectId = String(objectId || '').trim();
+  if (!normalizedPageId || !normalizedObjectId || normalizedObjectId.includes('_')) {
+    return '';
+  }
+  return `${normalizedPageId}_${normalizedObjectId}`;
+}
+
+function queueItemSupportsStory(item = {}) {
+  return Boolean(item.publishToStory) && ['image', 'video'].includes(item.type);
+}
+
+function defaultStoryStatusForQueueItem(item = {}) {
+  if (!queueItemSupportsStory(item)) {
+    return 'none';
+  }
+  if (item.status === 'scheduled') {
+    return 'waiting-for-post';
+  }
+  if (item.status === 'published') {
+    return 'pending';
+  }
+  return 'pending';
+}
+
 function normalizeQueueItem(item = {}) {
   const mediaPaths = getSourceMediaPaths(item);
   const finalMediaPaths = getFinalMediaPaths(item);
@@ -76,6 +103,11 @@ function normalizeQueueItem(item = {}) {
   const primaryFinalMediaPath = finalMediaPaths[0] || '';
   const normalizedType = item.type || 'text';
   const hasMedia = Boolean(primaryFinalMediaPath || primarySourceMediaPath);
+  const publishToStory = Boolean(item.publishToStory) && ['image', 'video'].includes(
+    hasMedia && normalizedType === 'text'
+      ? (isVideoPath(primaryFinalMediaPath) ? 'video' : 'image')
+      : normalizedType
+  );
   return {
     ...item,
     id: item.id || `${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -107,6 +139,14 @@ function normalizeQueueItem(item = {}) {
     lastFirstCommentAttemptAt: item.lastFirstCommentAttemptAt || '',
     firstCommentLastTargets: Array.isArray(item.firstCommentLastTargets) ? item.firstCommentLastTargets : [],
     firstCommentLastError: item.firstCommentLastError || '',
+    publishToStory,
+    storyStatus: publishToStory ? item.storyStatus || defaultStoryStatusForQueueItem({ ...item, type: hasMedia && normalizedType === 'text' ? (isVideoPath(primaryFinalMediaPath) ? 'video' : 'image') : normalizedType, publishToStory }) : 'none',
+    storyPublishedAt: publishToStory ? item.storyPublishedAt || '' : '',
+    storyPostId: publishToStory ? item.storyPostId || '' : '',
+    storyRetryCount: publishToStory ? Number(item.storyRetryCount) || 0 : 0,
+    nextStoryRetryAt: publishToStory ? item.nextStoryRetryAt || '' : '',
+    lastStoryAttemptAt: publishToStory ? item.lastStoryAttemptAt || '' : '',
+    storyLastError: publishToStory ? item.storyLastError || '' : '',
     errorMessage: item.errorMessage || '',
     retryCount: Number(item.retryCount) || 0,
     nextRetryAt: item.nextRetryAt || '',
@@ -326,6 +366,7 @@ function classifyPublishError(error) {
     'temporary',
     'try again',
     'rate limit',
+    'request limit',
     'service unavailable',
     'internal error'
   ].some((pattern) => normalized.includes(pattern));
@@ -432,6 +473,14 @@ class BackendService {
         facebookScheduledAt: existing.facebookScheduledAt,
         facebookScheduledPublishTime: existing.facebookScheduledPublishTime,
         livePostResolvedAt: existing.livePostResolvedAt,
+        publishToStory: existing.publishToStory,
+        storyStatus: existing.storyStatus,
+        storyPublishedAt: existing.storyPublishedAt,
+        storyPostId: existing.storyPostId,
+        storyRetryCount: existing.storyRetryCount,
+        nextStoryRetryAt: existing.nextStoryRetryAt,
+        lastStoryAttemptAt: existing.lastStoryAttemptAt,
+        storyLastError: existing.storyLastError,
         firstCommentStatus: existing.firstCommentStatus || item.firstCommentStatus,
         errorMessage: existing.errorMessage,
         retryCount: existing.retryCount,
@@ -867,6 +916,7 @@ class BackendService {
       try {
         const postResult = await this._publishQueueItemLive(item);
         this._applyPublishedResult(item, null, postResult, new Date().toISOString());
+        await this._processPendingStories();
         await this._processPendingFirstComments();
         this.rendererState = await stateStore.saveRendererState(this.rendererState);
         return { ok: true, postId: item.publishedPostId };
@@ -892,6 +942,7 @@ class BackendService {
       let failed = 0;
       let waiting = 0;
       let skippedNoContent = 0;
+      let storyRetried = 0;
       const eligibleQueueItemIds = new Set(
         this.rendererState.queueItems
           .filter((item) => ['queued', 'retrying'].includes(item.status))
@@ -939,7 +990,12 @@ class BackendService {
         this.rendererState = await stateStore.saveRendererState(this.rendererState);
       }
 
-      return { ok: true, facebookScheduled: scheduled, published: resolved, failed, waiting, skippedNoContent, commentRetried };
+      storyRetried = await this._processPendingStories();
+      if (storyRetried > 0) {
+        this.rendererState = await stateStore.saveRendererState(this.rendererState);
+      }
+
+      return { ok: true, facebookScheduled: scheduled, published: resolved, failed, waiting, skippedNoContent, commentRetried, storyRetried };
     });
   }
 
@@ -957,6 +1013,10 @@ class BackendService {
       return false;
     }
     const publishAtMs = getSlotPublishTimestamp(slot);
+    const queueItem = this._resolveQueueItemForSlot(slot);
+    if (queueItem && !this._shouldScheduleQueueItemOnFacebook(queueItem)) {
+      return publishAtMs <= nowMs;
+    }
     if (this._shouldUseLivePublishForPage(slot.pageId)) {
       return publishAtMs <= nowMs + FACEBOOK_SCHEDULE_AHEAD_MS;
     }
@@ -965,6 +1025,14 @@ class BackendService {
 
   _shouldUseLivePublishForPage(pageId) {
     return shouldUseLivePublish({ token: this.pageTokens.get(pageId) });
+  }
+
+  _shouldScheduleQueueItemOnFacebook(queueItem) {
+    if (!queueItem) {
+      return true;
+    }
+    // Facebook is currently leaving scheduled photo posts hidden, so image posts stay local until due.
+    return queueItem.type !== 'image';
   }
 
   _getQueueItemById(queueItemId) {
@@ -1030,6 +1098,56 @@ class BackendService {
       queueItem.errorMessage = message;
       queueItem.lastAttemptAt = slot.lastAttemptAt;
       return { changed: true, failed: true };
+    }
+
+    if (!this._shouldScheduleQueueItemOnFacebook(queueItem)) {
+      if (publishAtMs > nowMs) {
+        return { changed: false, waiting: true };
+      }
+      try {
+        const publishedAt = new Date().toISOString();
+        const postResult = await this._publishQueueItemLive(queueItem);
+        slot = this._getScheduleSlotById(slotId);
+        queueItem = this._getQueueItemById(queueItemId);
+        if (!slot || !queueItem) {
+          return { changed: false, waiting: true };
+        }
+        this._applyPublishedResult(queueItem, slot, postResult, publishedAt);
+        return { changed: true, published: true };
+      } catch (error) {
+        const diagnosis = classifyPublishError(error);
+        const attemptAt = new Date().toISOString();
+        slot = this._getScheduleSlotById(slotId);
+        queueItem = this._getQueueItemById(queueItemId);
+        if (!slot || !queueItem) {
+          return { changed: false, waiting: true };
+        }
+        const retryCount = (slot.retryCount || 0) + 1;
+        const retryMinutes = diagnosis.retryable ? (RETRY_BACKOFF_MINUTES[retryCount - 1] ?? null) : null;
+        slot.lastAttemptAt = attemptAt;
+        queueItem.lastAttemptAt = attemptAt;
+        if (retryMinutes) {
+          const retryAt = new Date(Date.now() + retryMinutes * 60_000).toISOString();
+          slot.status = 'retrying';
+          slot.errorMessage = `${diagnosis.message} Retrying live publish in ${retryMinutes} minute${retryMinutes === 1 ? '' : 's'}.`;
+          slot.retryCount = retryCount;
+          slot.nextRetryAt = retryAt;
+          queueItem.status = 'retrying';
+          queueItem.errorMessage = slot.errorMessage;
+          queueItem.retryCount = retryCount;
+          queueItem.nextRetryAt = retryAt;
+          return { changed: true, waiting: true };
+        }
+        slot.status = 'failed';
+        slot.errorMessage = diagnosis.message;
+        slot.retryCount = retryCount;
+        slot.nextRetryAt = '';
+        queueItem.status = 'failed';
+        queueItem.errorMessage = diagnosis.message;
+        queueItem.retryCount = retryCount;
+        queueItem.nextRetryAt = '';
+        return { changed: true, failed: true };
+      }
     }
 
     if (publishAtMs < nowMs + FACEBOOK_MIN_SCHEDULE_LEAD_MS) {
@@ -1103,12 +1221,18 @@ class BackendService {
 
   _applyFacebookScheduledResult(queueItem, slot, scheduleResult, publishAtMs, attemptAt) {
     const scheduledPublishTime = String(Math.floor(publishAtMs / 1000));
+    const pageId = slot.pageId || queueItem.pageId;
+    const scheduledObjectId = scheduleResult.id || scheduleResult.objectId || scheduleResult.post_id || '';
+    const scheduledPostId = scheduleResult.post_id
+      || scheduleResult.postId
+      || buildSyntheticFacebookPostId(pageId, scheduledObjectId);
     queueItem.status = 'scheduled';
-    queueItem.facebookScheduledObjectId = scheduleResult.id || scheduleResult.objectId || scheduleResult.post_id || '';
-    queueItem.facebookScheduledPostId = scheduleResult.post_id || scheduleResult.postId || '';
+    queueItem.facebookScheduledObjectId = scheduledObjectId;
+    queueItem.facebookScheduledPostId = scheduledPostId;
     queueItem.facebookScheduledAt = attemptAt;
     queueItem.facebookScheduledPublishTime = scheduledPublishTime;
     queueItem.firstCommentStatus = queueItem.firstComment ? 'waiting-for-post' : 'none';
+    queueItem.storyStatus = queueItemSupportsStory(queueItem) ? 'waiting-for-post' : 'none';
     queueItem.errorMessage = '';
     queueItem.retryCount = 0;
     queueItem.nextRetryAt = '';
@@ -1136,6 +1260,14 @@ class BackendService {
     queueItem.nextRetryAt = '';
     queueItem.lastAttemptAt = publishedAt;
     queueItem.firstCommentStatus = queueItem.firstComment ? 'retrying' : 'none';
+    if (queueItemSupportsStory(queueItem) && queueItem.storyStatus !== 'published') {
+      queueItem.storyStatus = 'pending';
+      queueItem.storyRetryCount = 0;
+      queueItem.nextStoryRetryAt = '';
+      queueItem.storyLastError = '';
+    } else if (!queueItemSupportsStory(queueItem)) {
+      queueItem.storyStatus = 'none';
+    }
     if (slot) {
       slot.status = 'published';
       slot.assignedQueueItemId = queueItem.id;
@@ -1339,14 +1471,26 @@ class BackendService {
       queueItem.facebookScheduledPostId,
       queueItem.facebookScheduledObjectId
     ].filter(Boolean);
-    for (const objectId of [...new Set(candidates)]) {
+    const candidatePostIds = [...new Set(
+      candidates.flatMap((candidate) => {
+        const normalized = String(candidate || '').trim();
+        const synthetic = buildSyntheticFacebookPostId(pageId, normalized);
+        return [normalized, synthetic].filter(Boolean);
+      })
+    )];
+    let hiddenPost = null;
+    for (const objectId of candidatePostIds) {
       const payload = await oauthClient.lookupObject({
         objectId,
         accessToken: token,
-        fields: 'id,post_id,created_time,permalink_url,is_published,status',
+        fields: 'id,created_time,permalink_url,message,is_hidden',
         graphVersion
       }).catch(() => null);
-      if (!payload?.id || payload.is_published === false) {
+      if (!payload?.id) {
+        continue;
+      }
+      if (payload.is_hidden === true) {
+        hiddenPost = hiddenPost || payload;
         continue;
       }
       return {
@@ -1388,6 +1532,12 @@ class BackendService {
     if (messageMatch?.id) {
       return { ok: true, payload: { ...messageMatch, post_id: messageMatch.id } };
     }
+    if (hiddenPost?.id) {
+      return {
+        ok: false,
+        error: 'Facebook created the scheduled post, but it is still hidden on the Page timeline.'
+      };
+    }
     return { ok: false, error: 'Facebook has not exposed the scheduled post as a live Page post yet.' };
   }
 
@@ -1408,6 +1558,109 @@ class BackendService {
     queueItem.nextRetryAt = retryAt;
     queueItem.lastAttemptAt = slot.lastAttemptAt;
     return { waiting: true };
+  }
+
+  async _processPendingStories() {
+    let processed = 0;
+    for (const item of this.rendererState.queueItems) {
+      if (!this._shouldRetryStory(item)) {
+        continue;
+      }
+      const token = this.pageTokens.get(item.pageId);
+      if (!shouldUseLivePublish({ token })) {
+        item.storyStatus = 'retrying';
+        item.storyLastError = 'No live Page token available. Reconnect Meta before Omelette can publish the Story.';
+        item.nextStoryRetryAt = new Date(Date.now() + 30 * 60_000).toISOString();
+        processed += 1;
+        continue;
+      }
+      try {
+        const storyResult = await this._publishStoryForQueueItem(item, token);
+        item.storyStatus = 'published';
+        item.storyPublishedAt = new Date().toISOString();
+        item.storyPostId = storyResult.post_id || storyResult.postId || storyResult.id || item.storyPostId || '';
+        item.storyRetryCount = 0;
+        item.nextStoryRetryAt = '';
+        item.lastStoryAttemptAt = item.storyPublishedAt;
+        item.storyLastError = '';
+      } catch (error) {
+        const diagnosis = classifyPublishError(error);
+        const attemptAt = new Date().toISOString();
+        const retryCount = (item.storyRetryCount || 0) + 1;
+        const retryMinutes = diagnosis.retryable ? (STORY_RETRY_BACKOFF_MINUTES[retryCount - 1] ?? null) : null;
+        item.lastStoryAttemptAt = attemptAt;
+        item.storyLastError = diagnosis.message;
+        if (retryMinutes) {
+          item.storyStatus = 'retrying';
+          item.storyRetryCount = retryCount;
+          item.nextStoryRetryAt = new Date(Date.now() + retryMinutes * 60_000).toISOString();
+        } else {
+          item.storyStatus = 'failed';
+          item.storyRetryCount = retryCount;
+          item.nextStoryRetryAt = '';
+        }
+      }
+      processed += 1;
+    }
+    return processed;
+  }
+
+  _shouldRetryStory(item) {
+    if (item.status !== 'published' || !queueItemSupportsStory(item)) {
+      return false;
+    }
+    if (!['pending', 'retrying', 'waiting-for-post'].includes(String(item.storyStatus || 'pending'))) {
+      return false;
+    }
+    if (!item.nextStoryRetryAt) {
+      return true;
+    }
+    return Date.parse(item.nextStoryRetryAt) <= Date.now();
+  }
+
+  async _publishStoryForQueueItem(item, accessToken) {
+    const graphVersion = this.rendererState.settings?.graphVersion || 'v22.0';
+    const mediaPath = getPrimaryFinalMediaPath(item);
+    if (!mediaPath) {
+      throw new Error('Story publishing requires image or video media.');
+    }
+    if (item.type === 'image') {
+      const upload = await oauthClient.uploadPhotoAttachment({
+        pageId: item.pageId,
+        accessToken,
+        filePath: mediaPath,
+        graphVersion
+      });
+      const photoId = String(upload?.id || upload?.post_id || '').trim();
+      if (!photoId) {
+        throw new Error('Facebook did not return a photo ID for the Story upload.');
+      }
+      return oauthClient.publishPhotoStory({
+        pageId: item.pageId,
+        accessToken,
+        photoId,
+        graphVersion
+      });
+    }
+    if (item.type === 'video') {
+      const session = await oauthClient.startVideoStoryUpload({
+        pageId: item.pageId,
+        accessToken,
+        graphVersion
+      });
+      await oauthClient.uploadReelVideo({
+        uploadUrl: session.uploadUrl,
+        accessToken,
+        filePath: mediaPath
+      });
+      return oauthClient.finishVideoStoryUpload({
+        pageId: item.pageId,
+        accessToken,
+        videoId: session.videoId,
+        graphVersion
+      });
+    }
+    throw new Error('Story publishing is only available for image or video posts.');
   }
 
   async _processPendingFirstComments() {

@@ -247,6 +247,9 @@ Object.assign(elements, {
   themeToggleButton: document.querySelector("#theme-toggle-button"),
   openSettingsButton: document.querySelector("#open-settings-button"),
   closeSettingsButton: document.querySelector("#close-settings-button"),
+  storyDefaultToggle: document.querySelector("#story-default-toggle"),
+  storyDefaultSummary: document.querySelector("#story-default-summary"),
+  settingsStoryDefaultToggle: document.querySelector("#settings-story-default-toggle"),
   pageStatusBanner: document.querySelector("#page-status-banner"),
   bannerStatusMessage: document.querySelector("#banner-status-message"),
   schedulerStatusMessage: document.querySelector("#scheduler-status-message"),
@@ -272,6 +275,8 @@ Object.assign(elements, {
   queueType: document.querySelector("#queue-type"),
   queueText: document.querySelector("#queue-text"),
   queueFirstComment: document.querySelector("#queue-first-comment"),
+  queueStoryEnabled: document.querySelector("#queue-story-enabled"),
+  queueStoryNote: document.querySelector("#queue-story-note"),
   queuePosition: document.querySelector("#queue-position"),
   pickMediaButton: document.querySelector("#pick-media-button"),
   openEmojiButton: document.querySelector("#open-emoji-button"),
@@ -296,6 +301,8 @@ Object.assign(elements, {
   postEditorMediaPreview: document.querySelector("#post-editor-media-preview"),
   postEditorGenerateComment: document.querySelector("#post-editor-generate-comment"),
   postEditorFirstComment: document.querySelector("#post-editor-first-comment"),
+  postEditorStoryEnabled: document.querySelector("#post-editor-story-enabled"),
+  postEditorStoryNote: document.querySelector("#post-editor-story-note"),
   postEditorPosition: document.querySelector("#post-editor-position"),
   postEditorPublish: document.querySelector("#post-editor-publish"),
   postEditorDelete: document.querySelector("#post-editor-delete"),
@@ -532,6 +539,7 @@ function normalizeState(data) {
         mode: "copy",
         directory: ""
       },
+      defaultPublishToStory: false,
       defaultPageId: "",
       recentEmojis: [],
       emojiUsage: {},
@@ -576,6 +584,58 @@ function getArchiveSettings() {
   return normalizeArchiveSettings(state.data?.settings?.archive || {});
 }
 
+function getStoryDefaultEnabled() {
+  return Boolean(state.data?.settings?.defaultPublishToStory);
+}
+
+function supportsStoryType(type) {
+  return type === "image" || type === "video";
+}
+
+function defaultStoryStatusForItem(item = {}) {
+  if (!item.publishToStory) {
+    return "none";
+  }
+  if (item.status === "scheduled") {
+    return "waiting-for-post";
+  }
+  if (item.status === "published") {
+    return "pending";
+  }
+  return "pending";
+}
+
+function nextStoryStateForEditedItem(item = {}, publishToStory) {
+  if (!publishToStory) {
+    return {
+      publishToStory: false,
+      storyStatus: "none",
+      storyPublishedAt: "",
+      storyPostId: "",
+      storyRetryCount: 0,
+      nextStoryRetryAt: "",
+      lastStoryAttemptAt: "",
+      storyLastError: ""
+    };
+  }
+
+  const previousStatus = String(item.storyStatus || "");
+  const preservedStatus = ["published", "retrying", "failed", "waiting-for-post", "pending"].includes(previousStatus)
+    ? previousStatus
+    : "";
+  const storyStatus = preservedStatus || defaultStoryStatusForItem({ ...item, publishToStory: true });
+  return {
+    publishToStory: true,
+    storyStatus,
+    storyPublishedAt: storyStatus === "published" ? item.storyPublishedAt || "" : item.storyPublishedAt || "",
+    storyPostId: storyStatus === "published" ? item.storyPostId || "" : item.storyPostId || "",
+    storyRetryCount: storyStatus === "published" ? 0 : Number(item.storyRetryCount) || 0,
+    nextStoryRetryAt: storyStatus === "published" ? "" : item.nextStoryRetryAt || "",
+    lastStoryAttemptAt: item.lastStoryAttemptAt || "",
+    storyLastError: storyStatus === "published" ? "" : item.storyLastError || ""
+  };
+}
+
 function normalizeQueueItem(item = {}) {
   const type = item?.type || "text";
   const normalizedMedia = normalizeQueueItemMedia({
@@ -585,6 +645,7 @@ function normalizeQueueItem(item = {}) {
     finalMediaPaths: item?.finalMediaPaths,
     finalMediaPath: item?.finalMediaPath || "",
   });
+  const publishToStory = Boolean(item?.publishToStory) && supportsStoryType(normalizedMedia.type);
   return {
     ...item,
     id: item?.id || crypto.randomUUID(),
@@ -610,6 +671,14 @@ function normalizeQueueItem(item = {}) {
     lastFirstCommentAttemptAt: item?.lastFirstCommentAttemptAt || "",
     firstCommentLastTargets: Array.isArray(item?.firstCommentLastTargets) ? item.firstCommentLastTargets : [],
     firstCommentLastError: item?.firstCommentLastError || "",
+    publishToStory,
+    storyStatus: publishToStory ? item?.storyStatus || defaultStoryStatusForItem({ ...item, publishToStory }) : "none",
+    storyPublishedAt: publishToStory ? item?.storyPublishedAt || "" : "",
+    storyPostId: publishToStory ? item?.storyPostId || "" : "",
+    storyRetryCount: publishToStory ? Number(item?.storyRetryCount) || 0 : 0,
+    nextStoryRetryAt: publishToStory ? item?.nextStoryRetryAt || "" : "",
+    lastStoryAttemptAt: publishToStory ? item?.lastStoryAttemptAt || "" : "",
+    storyLastError: publishToStory ? item?.storyLastError || "" : "",
     errorMessage: item?.errorMessage || "",
     ...normalizedMedia
   };
@@ -652,6 +721,81 @@ function setArchiveModalStatus(message) {
   archiveUi.setModalStatus(message);
 }
 
+function storyOptionNoteForType(type) {
+  return supportsStoryType(type)
+    ? "Stories require image or video media and use the first selected file."
+    : "Stories are only available for image or video posts.";
+}
+
+function applyStoryDefaultToComposer() {
+  if (!elements.queueStoryEnabled) {
+    return;
+  }
+  elements.queueStoryEnabled.checked = getStoryDefaultEnabled();
+  syncComposerStoryOption();
+}
+
+function renderStoryDefaultControls() {
+  const enabled = getStoryDefaultEnabled();
+  if (elements.storyDefaultToggle) {
+    elements.storyDefaultToggle.checked = enabled;
+  }
+  if (elements.settingsStoryDefaultToggle) {
+    elements.settingsStoryDefaultToggle.checked = enabled;
+  }
+  if (elements.storyDefaultSummary) {
+    elements.storyDefaultSummary.textContent = enabled
+      ? "New image/video posts start with Story on."
+      : "New image/video posts start with Story off.";
+  }
+}
+
+function syncComposerStoryOption() {
+  if (!elements.queueStoryEnabled) {
+    return;
+  }
+  const enabled = supportsStoryType(elements.queueType?.value || "text");
+  const wasDisabled = elements.queueStoryEnabled.disabled;
+  elements.queueStoryEnabled.disabled = !enabled;
+  if (!enabled) {
+    elements.queueStoryEnabled.checked = false;
+  } else if (wasDisabled && getStoryDefaultEnabled()) {
+    elements.queueStoryEnabled.checked = true;
+  }
+  if (elements.queueStoryNote) {
+    elements.queueStoryNote.textContent = storyOptionNoteForType(elements.queueType?.value || "text");
+  }
+}
+
+function syncEditorStoryOption() {
+  if (!elements.postEditorStoryEnabled) {
+    return;
+  }
+  const enabled = supportsStoryType(elements.postEditorType?.value || "text");
+  elements.postEditorStoryEnabled.disabled = !enabled;
+  if (!enabled) {
+    elements.postEditorStoryEnabled.checked = false;
+  }
+  if (elements.postEditorStoryNote) {
+    elements.postEditorStoryNote.textContent = storyOptionNoteForType(elements.postEditorType?.value || "text");
+  }
+}
+
+async function onToggleStoryDefault(event) {
+  try {
+    const enabled = Boolean(event?.target?.checked);
+    state.data.settings.defaultPublishToStory = enabled;
+    renderStoryDefaultControls();
+    if (!state.editingQueueItemId) {
+      applyStoryDefaultToComposer();
+    }
+    await persist();
+    renderStoryDefaultControls();
+  } catch (error) {
+    setStatusMessage(error?.message || "Could not save the Story default.");
+  }
+}
+
 function bindEvents() {
   on(elements.settingsForm, "submit", settingsController.submitSettings);
   on(elements.exportBackupButton, "click", onExportBackup);
@@ -670,6 +814,8 @@ function bindEvents() {
   bindThemeToggle();
   on(elements.commentGeneratorToolbarButton, "click", openCommentGeneratorPanel);
   on(elements.replyManagerToolbarButton, "click", openReplyManager);
+  on(elements.storyDefaultToggle, "change", onToggleStoryDefault);
+  on(elements.settingsStoryDefaultToggle, "change", onToggleStoryDefault);
   on(elements.openCommentGeneratorSettings, "click", openCommentGeneratorPanel);
   on(elements.commentGeneratorAddBucket, "click", onAddCommentBucket);
   on(elements.closeCommentGeneratorButton, "click", closeCommentGeneratorPanel);
@@ -686,9 +832,11 @@ function bindEvents() {
     on(checkbox, "change", syncDailyScheduleToggle);
   });
   on(elements.queueForm, "submit", onQueueSubmit);
+  on(elements.queueType, "change", syncComposerStoryOption);
   on(elements.queueCancelButton, "click", () => closeComposerModal());
   on(elements.closeComposerButton, "click", () => closeComposerModal());
   on(elements.postEditorForm, "submit", onPostEditorSubmit);
+  on(elements.postEditorType, "change", syncEditorStoryOption);
   on(elements.postEditorPublish, "click", onPublishEditedPostNow);
   on(elements.closePostEditor, "click", closePostEditor);
   on(elements.postEditorDelete, "click", onDeleteEditedPost);
@@ -708,6 +856,8 @@ function bindEvents() {
   on(document, "keydown", onGlobalKeyDown);
 
   bindTextFieldTracking();
+  syncComposerStoryOption();
+  syncEditorStoryOption();
   renderEmojiGrid();
 }
 
@@ -1051,10 +1201,12 @@ function openPostEditor(queueItemId) {
   elements.postEditorType.value = item.type;
   elements.postEditorText.value = item.text || "";
   elements.postEditorFirstComment.value = item.firstComment || "";
+  elements.postEditorStoryEnabled.checked = Boolean(item.publishToStory);
   elements.postEditorType.disabled = false;
   elements.postEditorFirstComment.disabled = false;
   elements.postEditorGenerateComment.disabled = false;
   elements.postEditorPosition.value = "keep";
+  syncEditorStoryOption();
   renderEditorMediaPreview();
   elements.postEditorModal.classList.remove("hidden");
 }
@@ -1066,6 +1218,10 @@ function closePostEditor() {
   state.editingPostId = "";
   state.editorMediaPaths = [];
   state.editorMediaPath = "";
+  if (elements.postEditorStoryEnabled) {
+    elements.postEditorStoryEnabled.checked = false;
+  }
+  syncEditorStoryOption();
   flushPendingScheduleAutoRefresh();
 }
 
@@ -1073,6 +1229,7 @@ function syncDefaults() {
   elements.slotRecurringTime.value = "07:30";
   elements.queueType.value = "text";
   elements.queuePosition.value = "bottom";
+  applyStoryDefaultToComposer();
 }
 
 async function persist() {
@@ -1409,6 +1566,12 @@ async function onQueueSubmit(event) {
       finalMediaPaths: state.draftMediaPath ? [state.draftMediaPath] : archivedMediaPaths,
       finalMediaPath: state.draftMediaPath || archivedMediaPaths[0] || state.draftMediaPath,
     });
+    const publishToStory = Boolean(elements.queueStoryEnabled?.checked) && supportsStoryType(normalizedMedia.type);
+    if (elements.queueStoryEnabled?.checked && !publishToStory) {
+      setStatusMessage("Story publishing is only available for image or video posts.");
+      return;
+    }
+    const storyState = nextStoryStateForEditedItem(existing || { status: existing?.status || "queued" }, publishToStory);
     const payload = {
       id: existing?.id || crypto.randomUUID(),
       pageId,
@@ -1437,6 +1600,14 @@ async function onQueueSubmit(event) {
       lastFirstCommentAttemptAt: existing?.lastFirstCommentAttemptAt || "",
       firstCommentLastTargets: existing?.firstCommentLastTargets || [],
       firstCommentLastError: existing?.firstCommentLastError || "",
+      publishToStory: storyState.publishToStory,
+      storyStatus: storyState.storyStatus,
+      storyPublishedAt: storyState.storyPublishedAt,
+      storyPostId: storyState.storyPostId,
+      storyRetryCount: storyState.storyRetryCount,
+      nextStoryRetryAt: storyState.nextStoryRetryAt,
+      lastStoryAttemptAt: storyState.lastStoryAttemptAt,
+      storyLastError: storyState.storyLastError,
       errorMessage: "",
       order: existing?.order ?? nextQueueOrder()
     };
@@ -1537,6 +1708,12 @@ async function onPostEditorSubmit(event) {
     finalMediaPaths: state.editorMediaPath ? [state.editorMediaPath] : state.editorMediaPaths,
     finalMediaPath: state.editorMediaPath || state.editorMediaPath,
   });
+  const publishToStory = Boolean(elements.postEditorStoryEnabled?.checked) && supportsStoryType(normalizedMedia.type);
+  if (elements.postEditorStoryEnabled?.checked && !publishToStory) {
+    setStatusMessage("Story publishing is only available for image or video posts.");
+    return;
+  }
+  const storyState = nextStoryStateForEditedItem(item, publishToStory);
   item.type = normalizedMedia.type;
   item.text = elements.postEditorText.value.trim();
   item.firstComment = elements.postEditorFirstComment.value.trim();
@@ -1544,6 +1721,14 @@ async function onPostEditorSubmit(event) {
   item.mediaPath = normalizedMedia.mediaPath;
   item.finalMediaPaths = normalizedMedia.finalMediaPaths;
   item.finalMediaPath = normalizedMedia.finalMediaPath;
+  item.publishToStory = storyState.publishToStory;
+  item.storyStatus = storyState.storyStatus;
+  item.storyPublishedAt = storyState.storyPublishedAt;
+  item.storyPostId = storyState.storyPostId;
+  item.storyRetryCount = storyState.storyRetryCount;
+  item.nextStoryRetryAt = storyState.nextStoryRetryAt;
+  item.lastStoryAttemptAt = storyState.lastStoryAttemptAt;
+  item.storyLastError = storyState.storyLastError;
   item.firstCommentStatus = item.firstComment ? "pending" : "none";
   item.firstCommentRetryCount = 0;
   item.nextFirstCommentRetryAt = "";
@@ -1867,6 +2052,7 @@ function renderSettings() {
   if (elements.settingsRedirectUri) {
     elements.settingsRedirectUri.value = state.data.settings.redirectUri || "";
   }
+  renderStoryDefaultControls();
   renderArchiveSettingsState();
   settingsController.renderOnboardingWizard();
   setSelectOptions(elements.metricsPageSelect, state.data.settings.pages, state.metrics.selectedPageId || state.data.settings.defaultPageId, "Add a Page first");
@@ -2322,6 +2508,7 @@ function renderQueueList() {
     const canPublishNow = !["scheduled", "published"].includes(item.status);
     const canModifyItem = item.status !== "scheduled";
     const commentStatusLabel = describeFirstCommentStatus(item);
+    const storyStatusLabel = describeStoryStatus(item);
     const card = document.createElement("article");
     card.className = "queue-card";
     card.draggable = true;
@@ -2339,11 +2526,15 @@ function renderQueueList() {
       <div class="badge-row">
         <span class="badge">${escapeHtml(item.status)}</span>
         <span class="badge">${escapeHtml(commentStatusLabel)}</span>
+        <span class="badge">${escapeHtml(storyStatusLabel)}</span>
         ${item.retryCount ? `<span class="badge">Retry ${item.retryCount}</span>` : ""}
         ${item.nextRetryAt ? `<span class="badge">Next ${escapeHtml(formatRetryTime(item.nextRetryAt))}</span>` : ""}
+        ${item.storyRetryCount ? `<span class="badge">Story retry ${item.storyRetryCount}</span>` : ""}
+        ${item.nextStoryRetryAt ? `<span class="badge">Story next ${escapeHtml(formatRetryTime(item.nextStoryRetryAt))}</span>` : ""}
         ${queueItemMediaCount(item) ? `<span class="badge">${queueItemMediaCount(item)} media</span>` : ""}
       </div>
       ${queueItemStatusDetail(item) ? `<div class="meta">Status detail: ${escapeHtml(queueItemStatusDetail(item))}</div>` : ""}
+      ${queueItemStoryDetail(item) ? `<div class="meta">Story detail: ${escapeHtml(queueItemStoryDetail(item))}</div>` : ""}
     `;
     card.addEventListener("dragstart", () => {
       state.dragQueueItemId = item.id;
@@ -2685,6 +2876,7 @@ function resetQueueForm() {
   state.draftMediaPaths = [];
   state.draftMediaPath = "";
   state.editingQueueItemId = "";
+  applyStoryDefaultToComposer();
   renderMediaPreview();
   renderQueueFormHeader();
 }
@@ -2835,8 +3027,16 @@ function nextQueuedPreview(pageId, categoryId) {
 function buildProjectedAssignments() {
   const queueByBucket = new Map();
   const assignments = new Map();
+  const assignedQueueItemIds = new Set(
+    state.data.scheduleSlots
+      .map((slot) => slot.assignedQueueItemId)
+      .filter(Boolean)
+  );
 
   queuedItemsSorted().forEach((item) => {
+    if (assignedQueueItemIds.has(item.id)) {
+      return;
+    }
     const key = `${item.pageId}::${item.categoryId}`;
     if (!queueByBucket.has(key)) {
       queueByBucket.set(key, []);
@@ -3112,6 +3312,26 @@ function describeFirstCommentStatus(item) {
   return "First comment pending";
 }
 
+function describeStoryStatus(item) {
+  if (!item.publishToStory) {
+    return "No Story";
+  }
+  const status = String(item.storyStatus || "pending");
+  if (status === "published") {
+    return "Story published";
+  }
+  if (status === "retrying") {
+    return "Story retrying";
+  }
+  if (status === "waiting-for-post") {
+    return "Story waiting";
+  }
+  if (status === "failed") {
+    return "Story failed";
+  }
+  return "Story pending";
+}
+
 function queueItemStatusDetail(item) {
   const detail = String(item.errorMessage || "").trim();
   if (!detail) {
@@ -3121,6 +3341,13 @@ function queueItemStatusDetail(item) {
     return detail.replace(/^Unable to resolve Facebook post ID for first comment\.?\s*/i, "First comment still waiting for Facebook's comment target. ");
   }
   return detail;
+}
+
+function queueItemStoryDetail(item) {
+  if (!item.publishToStory) {
+    return "";
+  }
+  return String(item.storyLastError || "").trim();
 }
 
 function isImagePath(filePath) {

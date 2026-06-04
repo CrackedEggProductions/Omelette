@@ -10,8 +10,8 @@
     <main class="shell">
       <section class="hero">
         <span class="eyebrow">Release Notes</span>
-        <h1>Omelette v0.4.1</h1>
-        <p>This release focuses on desktop security hardening, dependency updates, and safer local data boundaries.</p>
+        <h1>Omelette v0.5.5</h1>
+        <p>This release focuses on Story publishing controls, safer Facebook scheduling behavior for image posts, and more reliable retry handling around Meta publish failures.</p>
         <nav class="nav">
           <a href="./index.html">Help Home</a>
           <a href="./getting-started.html">Getting Started</a>
@@ -22,26 +22,24 @@
       <section class="panel">
         <h2>Highlights</h2>
         <ul>
-          <li>The main schedule screen now refreshes itself on the hour and half hour to keep the posting view current.</li>
-          <li>Promo Builder output now inserts a blank line between included buckets.</li>
-          <li>The separate developer log window is disabled and Developer Tools were removed from the View menu.</li>
-          <li>The emoji picker now ships with a much larger bundled catalog and surfaces both recent and most-used emoji.</li>
-          <li>Reply Manager support is now part of the packaged workflow.</li>
-          <li>This help set is bundled with the app and available from the Help menu.</li>
-          <li>Renderer windows now run sandboxed, with backend work moved behind explicit main-process IPC.</li>
-          <li>Meta tokens and app secrets are kept out of renderer-facing state, backups, and page lists.</li>
-          <li>Archive operations now reject unsafe archive roots and unsupported media paths.</li>
-          <li>Electron was upgraded and dependency audit now reports zero known vulnerabilities.</li>
+          <li>New post and editor flows can now mark supported image and video posts for Story publishing.</li>
+          <li>Omelette now tracks Story status in the queue so pending, retrying, published, and failed Story outcomes are visible.</li>
+          <li>Manual publish now submits the Story alongside the feed post when Story publishing is enabled.</li>
+          <li>Story retries now back off correctly when Meta reports application request limits instead of immediately falling into a hard failure loop.</li>
+          <li>Previously failed Stories now stay failed instead of being retried on every publisher pass.</li>
+          <li>Scheduled image posts now stay local until their due time instead of being handed to Facebook early and left hidden on the Page timeline.</li>
+          <li>When Facebook keeps a scheduled post hidden, Omelette now reports that state explicitly instead of silently leaving the item unresolved.</li>
+          <li>Workflow tests now cover Story publishing, Story retry handling, hidden scheduled post detection, and due-time live publishing for image slots.</li>
         </ul>
       </section>
 
       <section class="panel">
         <h2>Recommended rollout checks</h2>
         <ol>
-          <li>Confirm Meta onboarding still completes on the target machine.</li>
-          <li>Queue one post with a first comment and verify the scheduler state updates as expected.</li>
-          <li>Open the Help menu and confirm the bundled pages load inside Omelette.</li>
-          <li>If archive mode is enabled, verify read and write access to the configured archive folder.</li>
+          <li>Queue one image post with Story enabled and confirm the feed post succeeds first.</li>
+          <li>Verify the same post shows a sensible Story status afterward instead of flipping straight into repeated failures.</li>
+          <li>Schedule one image post for a future slot and confirm it stays local until the slot is actually due.</li>
+          <li>Open the Help menu and confirm the bundled release notes page reports v0.5.5.</li>
         </ol>
       </section>
     </main>

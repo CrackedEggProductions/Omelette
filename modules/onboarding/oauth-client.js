@@ -408,6 +408,15 @@ async function uploadPhotoAttachment({ pageId, accessToken, filePath, graphVersi
   );
 }
 
+async function publishPhotoStory({ pageId, accessToken, photoId, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/photo_stories`);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    photo_id: photoId
+  });
+  return sendFormRequest(target.toString(), params);
+}
+
 async function scheduleMultiPhotoFeed({ pageId, accessToken, message, photoIds = [], scheduledPublishTime, graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/feed`);
   const params = new URLSearchParams({
@@ -432,6 +441,35 @@ async function publishMultiPhotoFeed({ pageId, accessToken, message, photoIds = 
     params.append(`attached_media[${index}]`, JSON.stringify({ media_fbid: photoId }));
   });
   return sendFormRequest(target.toString(), params);
+}
+
+async function startVideoStoryUpload({ pageId, accessToken, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/video_stories`);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    upload_phase: 'start'
+  });
+  const payload = await sendFormRequest(target.toString(), params);
+  const videoId = String(payload.video_id || payload.id || '').trim();
+  const uploadUrl = String(payload.upload_url || '').trim();
+  if (!videoId || !uploadUrl) {
+    throw new Error('Facebook Story upload did not return a video ID and upload URL.');
+  }
+  return { videoId, uploadUrl };
+}
+
+async function finishVideoStoryUpload({ pageId, accessToken, videoId, graphVersion }) {
+  const target = graphUrl(graphVersion, `${pageId}/video_stories`);
+  const params = new URLSearchParams({
+    access_token: accessToken,
+    video_id: videoId
+  });
+  const payload = await sendFormRequest(target.toString(), params);
+  return {
+    ...payload,
+    id: String(payload.id || payload.post_id || videoId || '').trim(),
+    post_id: String(payload.post_id || payload.id || '').trim()
+  };
 }
 
 async function startReelUpload({ pageId, accessToken, graphVersion }) {
@@ -625,10 +663,13 @@ module.exports = {
   publishPhoto,
   schedulePhoto,
   uploadPhotoAttachment,
+  publishPhotoStory,
   publishMultiPhotoFeed,
   scheduleMultiPhotoFeed,
+  startVideoStoryUpload,
   startReelUpload,
   uploadReelVideo,
+  finishVideoStoryUpload,
   finishReelUpload,
   publishRegularVideo,
   lookupObject,

@@ -1,6 +1,6 @@
 {
   "name": "omelette-scheduler",
-  "version": "0.4.9",
+  "version": "0.5.5",
   "description": "Framework for the Omelette release: onboarding tokens and Comment Generator.",
   "main": "src/main.js",
   "scripts": {
