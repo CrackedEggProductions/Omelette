@@ -882,29 +882,18 @@ test('live publish uses the multi-photo flow when a queue item has multiple imag
   });
 });
 
-test('manual publish also publishes a Story when enabled', async () => {
+test('manual publish ignores legacy Story flags', async () => {
   await withService(async (service) => {
     const oauthClient = require(oauthClientModulePath);
     const originalPublishPhoto = oauthClient.publishPhoto;
-    const originalUploadPhotoAttachment = oauthClient.uploadPhotoAttachment;
-    const originalPublishPhotoStory = oauthClient.publishPhotoStory;
     service.pageTokens.set('page-1', 'page-token');
     service._refreshPageTokens = async () => [];
     try {
-      const storyUploads = [];
       oauthClient.publishPhoto = async ({ filePath, caption }) => ({
         id: 'feed-post-1',
         post_id: 'page-1_feed-post-1',
         filePath,
         caption
-      });
-      oauthClient.uploadPhotoAttachment = async ({ filePath }) => {
-        storyUploads.push(filePath);
-        return { id: 'story-photo-1' };
-      };
-      oauthClient.publishPhotoStory = async ({ photoId }) => ({
-        id: 'story-post-1',
-        post_id: `story-${photoId}`
       });
 
       await service.saveState({
@@ -934,187 +923,279 @@ test('manual publish also publishes a Story when enabled', async () => {
 
       assert.equal(result.ok, true);
       assert.equal(item?.status, 'published');
-      assert.equal(item?.storyStatus, 'published');
-      assert.equal(item?.storyPostId, 'story-story-photo-1');
-      assert.deepEqual(storyUploads, ['C:\\Archive\\story.png']);
+      assert.equal(item?.publishToStory, false);
+      assert.equal(item?.storyStatus, 'none');
+      assert.equal(item?.storyPostId, '');
+      assert.equal(item?.storyRetryCount, 0);
     } finally {
       oauthClient.publishPhoto = originalPublishPhoto;
-      oauthClient.uploadPhotoAttachment = originalUploadPhotoAttachment;
-      oauthClient.publishPhotoStory = originalPublishPhotoStory;
     }
   });
 });
 
-test('story publishing treats Meta application request limits as retryable', async () => {
+test('publisher skips legacy pending Story work', async () => {
   await withService(async (service) => {
-    const oauthClient = require(oauthClientModulePath);
-    const originalUploadPhotoAttachment = oauthClient.uploadPhotoAttachment;
-    const originalPublishPhotoStory = oauthClient.publishPhotoStory;
     service.pageTokens.set('page-1', 'page-token');
     service._refreshPageTokens = async () => [];
-    try {
-      oauthClient.uploadPhotoAttachment = async () => ({ id: 'story-photo-1' });
-      oauthClient.publishPhotoStory = async () => {
-        throw new Error('(#4) Application request limit reached');
-      };
 
-      await service.saveState({
-        settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
-        categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
-        queueItems: [
-          {
-            id: 'published-item',
-            pageId: 'page-1',
-            categoryId: 'cat-1',
-            type: 'image',
-            text: 'Published already',
-            mediaPaths: ['C:\\Archive\\story.png'],
-            finalMediaPaths: ['C:\\Archive\\story.png'],
-            publishToStory: true,
-            status: 'published',
-            publishedAt: new Date().toISOString(),
-            publishedPostId: 'page-1_feed-post-1',
-            storyStatus: 'pending',
-            createdAt: new Date().toISOString(),
-            order: 1
-          }
-        ],
-        scheduleSlots: []
-      });
-
-      const firstPass = await service.runPublisherNow();
-      const state = await service.loadState();
-      const item = state.queueItems.find((entry) => entry.id === 'published-item');
-
-      assert.equal(firstPass.storyRetried, 1);
-      assert.equal(item?.storyStatus, 'retrying');
-      assert.match(item?.storyLastError || '', /Application request limit reached/);
-      assert.ok(item?.nextStoryRetryAt);
-    } finally {
-      oauthClient.uploadPhotoAttachment = originalUploadPhotoAttachment;
-      oauthClient.publishPhotoStory = originalPublishPhotoStory;
-    }
-  });
-});
-
-test('story publishing retries after a retryable failure', async () => {
-  await withService(async (service) => {
-    const oauthClient = require(oauthClientModulePath);
-    const originalUploadPhotoAttachment = oauthClient.uploadPhotoAttachment;
-    const originalPublishPhotoStory = oauthClient.publishPhotoStory;
-    service.pageTokens.set('page-1', 'page-token');
-    service._refreshPageTokens = async () => [];
-    try {
-      let attempts = 0;
-      oauthClient.uploadPhotoAttachment = async () => ({ id: 'story-photo-1' });
-      oauthClient.publishPhotoStory = async () => {
-        attempts += 1;
-        if (attempts === 1) {
-          throw new Error('Network timeout while publishing Story.');
+    await service.saveState({
+      settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
+      categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
+      queueItems: [
+        {
+          id: 'published-item',
+          pageId: 'page-1',
+          categoryId: 'cat-1',
+          type: 'image',
+          text: 'Published already',
+          mediaPaths: ['C:\\Archive\\story.png'],
+          finalMediaPaths: ['C:\\Archive\\story.png'],
+          publishToStory: true,
+          status: 'published',
+          publishedAt: new Date().toISOString(),
+          publishedPostId: 'page-1_feed-post-1',
+          storyStatus: 'pending',
+          storyRetryCount: 4,
+          nextStoryRetryAt: new Date(Date.now() - 1_000).toISOString(),
+          lastStoryAttemptAt: new Date().toISOString(),
+          storyLastError: 'Legacy story state',
+          createdAt: new Date().toISOString(),
+          order: 1
         }
-        return { id: 'story-post-1', post_id: 'story-post-1' };
-      };
+      ],
+      scheduleSlots: []
+    });
 
-      await service.saveState({
-        settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
-        categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
-        queueItems: [
-          {
-            id: 'published-item',
-            pageId: 'page-1',
-            categoryId: 'cat-1',
-            type: 'image',
-            text: 'Published already',
-            mediaPaths: ['C:\\Archive\\story.png'],
-            finalMediaPaths: ['C:\\Archive\\story.png'],
-            publishToStory: true,
-            status: 'published',
-            publishedAt: new Date().toISOString(),
-            publishedPostId: 'page-1_feed-post-1',
-            storyStatus: 'pending',
-            createdAt: new Date().toISOString(),
-            order: 1
-          }
-        ],
-        scheduleSlots: []
-      });
+    const result = await service.runPublisherNow();
+    const state = await service.loadState();
+    const item = state.queueItems.find((entry) => entry.id === 'published-item');
 
-      const firstPass = await service.runPublisherNow();
-      let state = await service.loadState();
-      let item = state.queueItems.find((entry) => entry.id === 'published-item');
-
-      assert.equal(firstPass.storyRetried, 1);
-      assert.equal(item?.storyStatus, 'retrying');
-      assert.match(item?.storyLastError || '', /Network timeout/);
-      assert.ok(item?.nextStoryRetryAt);
-
-      item.nextStoryRetryAt = new Date(Date.now() - 1_000).toISOString();
-      await service.saveState(state);
-
-      const secondPass = await service.runPublisherNow();
-      state = await service.loadState();
-      item = state.queueItems.find((entry) => entry.id === 'published-item');
-
-      assert.equal(secondPass.storyRetried, 1);
-      assert.equal(item?.storyStatus, 'published');
-      assert.equal(item?.storyPostId, 'story-post-1');
-      assert.equal(item?.storyLastError, '');
-    } finally {
-      oauthClient.uploadPhotoAttachment = originalUploadPhotoAttachment;
-      oauthClient.publishPhotoStory = originalPublishPhotoStory;
-    }
+    assert.equal(result.storyRetried, 0);
+    assert.equal(item?.publishToStory, false);
+    assert.equal(item?.storyStatus, 'none');
+    assert.equal(item?.storyRetryCount, 0);
+    assert.equal(item?.nextStoryRetryAt, '');
+    assert.equal(item?.storyLastError, '');
   });
 });
 
-test('failed Story items do not retry forever on every publisher pass', async () => {
+test('loadState clears legacy Story fields', async () => {
   await withService(async (service) => {
-    const oauthClient = require(oauthClientModulePath);
-    const originalUploadPhotoAttachment = oauthClient.uploadPhotoAttachment;
-    service.pageTokens.set('page-1', 'page-token');
-    service._refreshPageTokens = async () => [];
-    try {
-      let uploadAttempts = 0;
-      oauthClient.uploadPhotoAttachment = async () => {
-        uploadAttempts += 1;
-        return { id: 'story-photo-1' };
-      };
+    await service.saveState({
+      settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
+      categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
+      queueItems: [
+        {
+          id: 'legacy-story-item',
+          pageId: 'page-1',
+          categoryId: 'cat-1',
+          type: 'image',
+          text: 'Legacy story state',
+          mediaPaths: ['C:\\Archive\\story.png'],
+          finalMediaPaths: ['C:\\Archive\\story.png'],
+          publishToStory: true,
+          status: 'published',
+          publishedAt: new Date().toISOString(),
+          publishedPostId: 'page-1_feed-post-1',
+          storyStatus: 'failed',
+          storyRetryCount: 6,
+          nextStoryRetryAt: new Date().toISOString(),
+          lastStoryAttemptAt: new Date().toISOString(),
+          storyLastError: 'Permanent failure',
+          createdAt: new Date().toISOString(),
+          order: 1
+        }
+      ],
+      scheduleSlots: []
+    });
 
-      await service.saveState({
-        settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
-        categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
-        queueItems: [
-          {
-            id: 'failed-story-item',
-            pageId: 'page-1',
-            categoryId: 'cat-1',
-            type: 'image',
-            text: 'Do not hammer retries',
-            mediaPaths: ['C:\\Archive\\story.png'],
-            finalMediaPaths: ['C:\\Archive\\story.png'],
-            publishToStory: true,
-            status: 'published',
-            publishedAt: new Date().toISOString(),
-            publishedPostId: 'page-1_feed-post-1',
-            storyStatus: 'failed',
-            storyRetryCount: 6,
-            storyLastError: 'Permanent failure',
-            createdAt: new Date().toISOString(),
-            order: 1
-          }
-        ],
-        scheduleSlots: []
-      });
+    const state = await service.loadState();
+    const item = state.queueItems.find((entry) => entry.id === 'legacy-story-item');
 
-      const result = await service.runPublisherNow();
-      const state = await service.loadState();
-      const item = state.queueItems.find((entry) => entry.id === 'failed-story-item');
+    assert.equal(item?.publishToStory, false);
+    assert.equal(item?.storyStatus, 'none');
+    assert.equal(item?.storyRetryCount, 0);
+    assert.equal(item?.nextStoryRetryAt, '');
+    assert.equal(item?.lastStoryAttemptAt, '');
+    assert.equal(item?.storyLastError, '');
+    assert.equal(item?.storyPostId, '');
+    assert.equal(item?.storyPublishedAt, '');
+  });
+});
 
-      assert.equal(result.storyRetried, 0);
-      assert.equal(uploadAttempts, 0);
-      assert.equal(item?.storyStatus, 'failed');
-      assert.equal(item?.storyLastError, 'Permanent failure');
-    } finally {
-      oauthClient.uploadPhotoAttachment = originalUploadPhotoAttachment;
-    }
+test('saveState preserves newer published queue and slot state over a stale renderer snapshot', async () => {
+  await withService(async (service) => {
+    const now = Date.now();
+    const stalePublishAt = new Date(now - 30 * 60_000).toISOString();
+    const publishedAt = new Date(now - 5 * 60_000).toISOString();
+    const lastAttemptAt = new Date(now - 4 * 60_000).toISOString();
+
+    await service.saveState({
+      settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
+      categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
+      queueItems: [
+        {
+          id: 'item-1',
+          pageId: 'page-1',
+          categoryId: 'cat-1',
+          type: 'image',
+          text: 'Already published',
+          mediaPaths: ['C:\\Archive\\story.png'],
+          finalMediaPaths: ['C:\\Archive\\story.png'],
+          publishToStory: true,
+          status: 'published',
+          publishedAt,
+          publishedPostId: 'page-1_feed-post-1',
+          storyStatus: 'failed',
+          storyRetryCount: 6,
+          lastStoryAttemptAt: lastAttemptAt,
+          storyLastError: '(#4) Application request limit reached',
+          lastAttemptAt,
+          createdAt: new Date(now - 60 * 60_000).toISOString(),
+          order: 1
+        }
+      ],
+      scheduleSlots: [
+        {
+          id: 'slot-1',
+          pageId: 'page-1',
+          categoryId: 'cat-1',
+          scheduledAt: stalePublishAt,
+          publishAt: stalePublishAt,
+          status: 'published',
+          assignedQueueItemId: 'item-1',
+          publishedPostId: 'page-1_feed-post-1',
+          lastAttemptAt
+        }
+      ]
+    });
+
+    await service.saveState({
+      settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
+      categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
+      queueItems: [
+        {
+          id: 'item-1',
+          pageId: 'page-1',
+          categoryId: 'cat-1',
+          type: 'image',
+          text: 'Already published',
+          mediaPaths: ['C:\\Archive\\story.png'],
+          finalMediaPaths: ['C:\\Archive\\story.png'],
+          publishToStory: true,
+          status: 'queued',
+          publishedAt: '',
+          publishedPostId: '',
+          storyStatus: 'pending',
+          storyRetryCount: 0,
+          lastStoryAttemptAt: '',
+          storyLastError: '',
+          lastAttemptAt: '',
+          createdAt: new Date(now - 60 * 60_000).toISOString(),
+          order: 1
+        }
+      ],
+      scheduleSlots: [
+        {
+          id: 'slot-1',
+          pageId: 'page-1',
+          categoryId: 'cat-1',
+          scheduledAt: stalePublishAt,
+          publishAt: stalePublishAt,
+          status: 'scheduled',
+          assignedQueueItemId: '',
+          publishedPostId: '',
+          lastAttemptAt: ''
+        }
+      ]
+    });
+
+    const state = await service.loadState();
+    const item = state.queueItems.find((entry) => entry.id === 'item-1');
+    const slot = state.scheduleSlots.find((entry) => entry.id === 'slot-1');
+
+    assert.equal(item?.status, 'published');
+    assert.equal(item?.publishedPostId, 'page-1_feed-post-1');
+    assert.equal(item?.publishToStory, false);
+    assert.equal(item?.storyStatus, 'none');
+    assert.equal(item?.storyRetryCount, 0);
+    assert.equal(item?.storyLastError, '');
+    assert.equal(slot?.status, 'published');
+    assert.equal(slot?.assignedQueueItemId, 'item-1');
+    assert.equal(slot?.publishedPostId, 'page-1_feed-post-1');
+  });
+});
+
+test('saveState clears legacy Story state from stale published snapshots', async () => {
+  await withService(async (service) => {
+    const now = Date.now();
+    const publishedAt = new Date(now - 10 * 60_000).toISOString();
+    const staleStorySnapshotAt = new Date(now - 9 * 60_000).toISOString();
+
+    await service.saveState({
+      settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
+      categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
+      queueItems: [
+        {
+          id: 'item-1',
+          pageId: 'page-1',
+          categoryId: 'cat-1',
+          type: 'image',
+          text: 'Keep the newer Story state',
+          mediaPaths: ['C:\\Archive\\story.png'],
+          finalMediaPaths: ['C:\\Archive\\story.png'],
+          publishToStory: true,
+          status: 'published',
+          publishedAt,
+          publishedPostId: 'page-1_feed-post-1',
+          storyStatus: 'retrying',
+          storyRetryCount: 4,
+          nextStoryRetryAt: new Date(now + 5 * 60_000).toISOString(),
+          lastStoryAttemptAt: staleStorySnapshotAt,
+          storyLastError: 'Service temporarily unavailable',
+          createdAt: new Date(now - 60 * 60_000).toISOString(),
+          order: 1
+        }
+      ],
+      scheduleSlots: []
+    });
+
+    await service.saveState({
+      settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
+      categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
+      queueItems: [
+        {
+          id: 'item-1',
+          pageId: 'page-1',
+          categoryId: 'cat-1',
+          type: 'image',
+          text: 'Keep the newer Story state',
+          mediaPaths: ['C:\\Archive\\story.png'],
+          finalMediaPaths: ['C:\\Archive\\story.png'],
+          publishToStory: true,
+          status: 'published',
+          publishedAt,
+          publishedPostId: 'page-1_feed-post-1',
+          storyStatus: 'pending',
+          storyRetryCount: 0,
+          nextStoryRetryAt: '',
+          lastStoryAttemptAt: staleStorySnapshotAt,
+          storyLastError: '',
+          createdAt: new Date(now - 60 * 60_000).toISOString(),
+          order: 1
+        }
+      ],
+      scheduleSlots: []
+    });
+
+    const state = await service.loadState();
+    const item = state.queueItems.find((entry) => entry.id === 'item-1');
+
+    assert.equal(item?.publishToStory, false);
+    assert.equal(item?.storyStatus, 'none');
+    assert.equal(item?.storyRetryCount, 0);
+    assert.equal(item?.nextStoryRetryAt, '');
+    assert.equal(item?.lastStoryAttemptAt, '');
+    assert.equal(item?.storyLastError, '');
   });
 });

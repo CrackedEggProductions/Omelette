@@ -7,4 +7,5 @@ build/*
 !build/tray-icon.ico
 Archive/
 *.log
+.omx-build-dist*.log
 Screens/

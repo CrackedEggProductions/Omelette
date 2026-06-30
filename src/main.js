@@ -24,6 +24,7 @@ let backendService = null;
 let isQuitting = false;
 const devLogBuffer = [];
 const DEV_LOG_WINDOW_ENABLED = false;
+const START_HIDDEN_FLAG = '--start-hidden';
 const HELP_PAGES = {
   home: { file: 'index.html', title: 'Omelette Help' },
   gettingStarted: { file: 'getting-started.html', title: 'Omelette Help | Getting Started' },
@@ -190,6 +191,26 @@ function showMainWindow() {
 app.on('second-instance', () => {
   showMainWindow();
 });
+
+function shouldStartHidden() {
+  return process.argv.includes(START_HIDDEN_FLAG);
+}
+
+function configureLaunchAtLogin() {
+  if (!app.isPackaged) {
+    return;
+  }
+  const loginItemOptions = {
+    openAtLogin: true,
+    path: process.execPath,
+    args: [START_HIDDEN_FLAG]
+  };
+  const currentSettings = app.getLoginItemSettings(loginItemOptions);
+  if (currentSettings.openAtLogin) {
+    return;
+  }
+  app.setLoginItemSettings(loginItemOptions);
+}
 
 function installDevLogMirrors() {
   const originalLog = console.log.bind(console);
@@ -435,10 +456,12 @@ function buildApplicationMenu() {
 }
 
 function createWindow() {
+  const startHidden = shouldStartHidden();
   mainWindow = new BrowserWindow({
     width: 1460,
     height: 820,
     icon: resolveAppIconPath(),
+    show: !startHidden,
     webPreferences: {
       preload: path.join(__dirname, '../preload.js'),
       sandbox: true,
@@ -884,6 +907,7 @@ app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) {
     return;
   }
+  configureLaunchAtLogin();
   Menu.setApplicationMenu(buildApplicationMenu());
   if (DEV_LOG_WINDOW_ENABLED) {
     createDevLogWindow();

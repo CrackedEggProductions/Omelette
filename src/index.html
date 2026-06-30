@@ -40,14 +40,6 @@
           <div id="page-status-banner" class="page-status-banner"></div>
           <button id="open-settings-button" class="button button-secondary button-small top-banner-settings" type="button">Settings</button>
         </div>
-        <div class="banner-column banner-column-story">
-          <p class="eyebrow">Story Default</p>
-          <label class="toggle-field-row banner-toggle-row">
-            <input id="story-default-toggle" type="checkbox" />
-            <span>Default new posts to Story</span>
-          </label>
-          <div id="story-default-summary" class="muted">New image/video posts start with Story off.</div>
-        </div>
         <section id="archive-panel" class="banner-column banner-column-archive">
           <p class="eyebrow">Archive</p>
           <div id="archive-directory" class="muted">Archive not configured</div>
@@ -218,14 +210,6 @@
             </div>
             <div id="onboarding-status" class="muted">Meta onboarding not started.</div>
           </div>
-          <div class="card stack">
-            <strong>Post Defaults</strong>
-            <label class="toggle-field-row">
-              <input id="settings-story-default-toggle" type="checkbox" />
-              <span>Default new image/video posts to also publish as a Story</span>
-            </label>
-            <div class="muted">This pre-checks the Story box for new supported posts. Each post can still override it.</div>
-          </div>
         </form>
         <div class="settings-tools">
           <button id="export-backup-button" class="button button-secondary" type="button">Export backup</button>
@@ -299,13 +283,6 @@
                 <div class="muted">Generated comments pull one random entry from each configured bucket, in order.</div>
                 <textarea id="queue-first-comment" rows="6" placeholder="Optional first comment"></textarea>
               </div>
-              <div class="comment-box">
-                <label class="checkbox-row">
-                  <input id="queue-story-enabled" type="checkbox" />
-                  <span>Also publish as a Story</span>
-                </label>
-                <div id="queue-story-note" class="muted">Stories require image or video media and use the first selected file.</div>
-              </div>
               <label>
                 Queue position
                 <select id="queue-position">
@@ -361,13 +338,6 @@
               <button id="post-editor-generate-comment" class="button button-secondary" type="button">Generate</button>
             </div>
             <textarea id="post-editor-first-comment" rows="6" placeholder="Optional first comment"></textarea>
-          </div>
-          <div class="comment-box">
-            <label class="checkbox-row">
-              <input id="post-editor-story-enabled" type="checkbox" />
-              <span>Also publish as a Story</span>
-            </label>
-            <div id="post-editor-story-note" class="muted">Stories require image or video media and use the first selected file.</div>
           </div>
           <label>
             Queue position

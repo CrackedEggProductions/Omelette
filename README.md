@@ -13,6 +13,7 @@ Omelette is Cracked Egg Productions' local-first scheduling app. The scheduler, 
 - `npm run check` runs syntax checks across the main app files.
 - `npm test` runs smoke tests for the Comment Generator, scheduler backend, and state-store layers.
 - `npm run verify` runs both checks together.
+- `npm run dist` builds the Windows NSIS installer into `dist/`.
 - `npm run build:win` writes the packaged Windows app to `dist/`.
 
 ## Current Focus
@@ -27,4 +28,5 @@ Omelette is Cracked Egg Productions' local-first scheduling app. The scheduler, 
 - `PLAN.md` remains the higher-level sequencing note
 - `docs/current-state.md` describes the repo as it exists now
 - `docs/milestones.md` tracks the active hardening milestone and the next milestone gate
+- package metadata and installer publish settings target `CrackedEggProductions/Omelette`
 - local config, tokens, Archive data, `node_modules/`, `build/`, and `dist/` are intentionally excluded from Git

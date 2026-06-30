@@ -21,7 +21,6 @@ const FACEBOOK_SCHEDULE_AHEAD_DAYS = 29;
 const FACEBOOK_SCHEDULE_AHEAD_MS = FACEBOOK_SCHEDULE_AHEAD_DAYS * 24 * 60 * 60_000;
 const RETRY_BACKOFF_MINUTES = [1, 5, 15, 60];
 const COMMENT_RETRY_BACKOFF_MINUTES = [1, 2, 5, 10, 15, 30];
-const STORY_RETRY_BACKOFF_MINUTES = [1, 2, 5, 10, 15, 30];
 const NO_QUEUED_CONTENT_MESSAGE = 'This slot came due with no queued content.';
 
 function isImagePath(filePath) {
@@ -79,21 +78,129 @@ function buildSyntheticFacebookPostId(pageId, objectId) {
   return `${normalizedPageId}_${normalizedObjectId}`;
 }
 
+function parseTimestampMs(value) {
+  const parsed = Date.parse(String(value || '').trim());
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function maxTimestampMs(...values) {
+  return values.reduce((latest, value) => Math.max(latest, parseTimestampMs(value)), 0);
+}
+
+function hasNewerQueueOperationalState(existing = {}, incoming = {}) {
+  return maxTimestampMs(
+    existing.facebookScheduledAt,
+    existing.publishedAt,
+    existing.livePostResolvedAt,
+    existing.lastAttemptAt
+  ) > maxTimestampMs(
+    incoming.facebookScheduledAt,
+    incoming.publishedAt,
+    incoming.livePostResolvedAt,
+    incoming.lastAttemptAt
+  );
+}
+
+function hasNewerStoryState(existing = {}, incoming = {}) {
+  return false;
+}
+
+function hasNewerFirstCommentState(existing = {}, incoming = {}) {
+  if (!existing.firstComment || !incoming.firstComment) {
+    return false;
+  }
+  return maxTimestampMs(existing.lastFirstCommentAttemptAt) >
+    maxTimestampMs(incoming.lastFirstCommentAttemptAt);
+}
+
+function hasNewerScheduleSlotOperationalState(existing = {}, incoming = {}) {
+  return maxTimestampMs(
+    existing.facebookScheduledAt,
+    existing.livePostResolvedAt,
+    existing.lastAttemptAt
+  ) > maxTimestampMs(
+    incoming.facebookScheduledAt,
+    incoming.livePostResolvedAt,
+    incoming.lastAttemptAt
+  );
+}
+
+function mergeQueueItemOperationalState(existing = {}, incoming = {}) {
+  let merged = { ...incoming };
+  if (hasNewerQueueOperationalState(existing, incoming)) {
+    merged = {
+      ...merged,
+      status: existing.status,
+      publishedAt: existing.publishedAt,
+      publishedObjectId: existing.publishedObjectId,
+      publishedPostId: existing.publishedPostId,
+      facebookScheduledObjectId: existing.facebookScheduledObjectId,
+      facebookScheduledPostId: existing.facebookScheduledPostId,
+      facebookScheduledAt: existing.facebookScheduledAt,
+      facebookScheduledPublishTime: existing.facebookScheduledPublishTime,
+      livePostResolvedAt: existing.livePostResolvedAt,
+      errorMessage: existing.errorMessage,
+      retryCount: existing.retryCount,
+      nextRetryAt: existing.nextRetryAt,
+      lastAttemptAt: existing.lastAttemptAt
+    };
+  }
+  if (hasNewerFirstCommentState(existing, incoming)) {
+    merged = {
+      ...merged,
+      publishedCommentId: existing.publishedCommentId,
+      firstCommentStatus: existing.firstCommentStatus,
+      firstCommentRetryCount: existing.firstCommentRetryCount,
+      nextFirstCommentRetryAt: existing.nextFirstCommentRetryAt,
+      lastFirstCommentAttemptAt: existing.lastFirstCommentAttemptAt,
+      firstCommentLastTargets: existing.firstCommentLastTargets,
+      firstCommentLastError: existing.firstCommentLastError
+    };
+  }
+  if (hasNewerStoryState(existing, incoming)) {
+    merged = {
+      ...merged,
+      storyStatus: existing.storyStatus,
+      storyPublishedAt: existing.storyPublishedAt,
+      storyPostId: existing.storyPostId,
+      storyRetryCount: existing.storyRetryCount,
+      nextStoryRetryAt: existing.nextStoryRetryAt,
+      lastStoryAttemptAt: existing.lastStoryAttemptAt,
+      storyLastError: existing.storyLastError
+    };
+  }
+  return merged;
+}
+
+function mergeScheduleSlotOperationalState(existing = {}, incoming = {}) {
+  if (!hasNewerScheduleSlotOperationalState(existing, incoming)) {
+    return incoming;
+  }
+  return {
+    ...incoming,
+    status: existing.status,
+    assignedQueueItemId: existing.assignedQueueItemId,
+    publishedObjectId: existing.publishedObjectId,
+    publishedPostId: existing.publishedPostId,
+    publishedCommentId: existing.publishedCommentId,
+    facebookScheduledObjectId: existing.facebookScheduledObjectId,
+    facebookScheduledPostId: existing.facebookScheduledPostId,
+    facebookScheduledAt: existing.facebookScheduledAt,
+    facebookScheduledPublishTime: existing.facebookScheduledPublishTime,
+    livePostResolvedAt: existing.livePostResolvedAt,
+    errorMessage: existing.errorMessage,
+    retryCount: existing.retryCount,
+    nextRetryAt: existing.nextRetryAt,
+    lastAttemptAt: existing.lastAttemptAt
+  };
+}
+
 function queueItemSupportsStory(item = {}) {
-  return Boolean(item.publishToStory) && ['image', 'video'].includes(item.type);
+  return false;
 }
 
 function defaultStoryStatusForQueueItem(item = {}) {
-  if (!queueItemSupportsStory(item)) {
-    return 'none';
-  }
-  if (item.status === 'scheduled') {
-    return 'waiting-for-post';
-  }
-  if (item.status === 'published') {
-    return 'pending';
-  }
-  return 'pending';
+  return 'none';
 }
 
 function normalizeQueueItem(item = {}) {
@@ -103,11 +210,7 @@ function normalizeQueueItem(item = {}) {
   const primaryFinalMediaPath = finalMediaPaths[0] || '';
   const normalizedType = item.type || 'text';
   const hasMedia = Boolean(primaryFinalMediaPath || primarySourceMediaPath);
-  const publishToStory = Boolean(item.publishToStory) && ['image', 'video'].includes(
-    hasMedia && normalizedType === 'text'
-      ? (isVideoPath(primaryFinalMediaPath) ? 'video' : 'image')
-      : normalizedType
-  );
+  const publishToStory = false;
   return {
     ...item,
     id: item.id || `${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -140,13 +243,13 @@ function normalizeQueueItem(item = {}) {
     firstCommentLastTargets: Array.isArray(item.firstCommentLastTargets) ? item.firstCommentLastTargets : [],
     firstCommentLastError: item.firstCommentLastError || '',
     publishToStory,
-    storyStatus: publishToStory ? item.storyStatus || defaultStoryStatusForQueueItem({ ...item, type: hasMedia && normalizedType === 'text' ? (isVideoPath(primaryFinalMediaPath) ? 'video' : 'image') : normalizedType, publishToStory }) : 'none',
-    storyPublishedAt: publishToStory ? item.storyPublishedAt || '' : '',
-    storyPostId: publishToStory ? item.storyPostId || '' : '',
-    storyRetryCount: publishToStory ? Number(item.storyRetryCount) || 0 : 0,
-    nextStoryRetryAt: publishToStory ? item.nextStoryRetryAt || '' : '',
-    lastStoryAttemptAt: publishToStory ? item.lastStoryAttemptAt || '' : '',
-    storyLastError: publishToStory ? item.storyLastError || '' : '',
+    storyStatus: 'none',
+    storyPublishedAt: '',
+    storyPostId: '',
+    storyRetryCount: 0,
+    nextStoryRetryAt: '',
+    lastStoryAttemptAt: '',
+    storyLastError: '',
     errorMessage: item.errorMessage || '',
     retryCount: Number(item.retryCount) || 0,
     nextRetryAt: item.nextRetryAt || '',
@@ -356,9 +459,16 @@ function pruneNoContentFailureSlots(scheduleSlots = [], queueItems = []) {
 }
 
 function classifyPublishError(error) {
-  const message = String(error?.message || error || 'Publish failed.').trim();
+  const payloadError = error?.payload?.error || {};
+  const message = String(
+    payloadError.error_user_msg
+    || payloadError.message
+    || error?.message
+    || error
+    || 'Publish failed.'
+  ).trim();
   const normalized = message.toLowerCase();
-  const retryable = [
+  const retryableByMessage = [
     'fetch failed',
     'network',
     'timeout',
@@ -370,6 +480,9 @@ function classifyPublishError(error) {
     'service unavailable',
     'internal error'
   ].some((pattern) => normalized.includes(pattern));
+  const retryable = typeof payloadError.is_transient === 'boolean'
+    ? payloadError.is_transient
+    : retryableByMessage;
   return { message, retryable };
 }
 
@@ -456,37 +569,40 @@ class BackendService {
 
     const queueItems = incoming.queueItems.map((item) => {
       const existing = currentItems.get(item.id);
-      if (!existing || existing.status !== 'scheduled' || item.status === 'published') {
+      if (!existing) {
         return item;
       }
-      return {
-        ...item,
-        type: existing.type,
-        text: existing.text,
-        mediaPaths: existing.mediaPaths,
-        mediaPath: existing.mediaPath,
-        finalMediaPaths: existing.finalMediaPaths,
-        finalMediaPath: existing.finalMediaPath,
-        status: 'scheduled',
-        facebookScheduledObjectId: existing.facebookScheduledObjectId,
-        facebookScheduledPostId: existing.facebookScheduledPostId,
-        facebookScheduledAt: existing.facebookScheduledAt,
-        facebookScheduledPublishTime: existing.facebookScheduledPublishTime,
-        livePostResolvedAt: existing.livePostResolvedAt,
-        publishToStory: existing.publishToStory,
-        storyStatus: existing.storyStatus,
-        storyPublishedAt: existing.storyPublishedAt,
-        storyPostId: existing.storyPostId,
-        storyRetryCount: existing.storyRetryCount,
-        nextStoryRetryAt: existing.nextStoryRetryAt,
-        lastStoryAttemptAt: existing.lastStoryAttemptAt,
-        storyLastError: existing.storyLastError,
-        firstCommentStatus: existing.firstCommentStatus || item.firstCommentStatus,
-        errorMessage: existing.errorMessage,
-        retryCount: existing.retryCount,
-        nextRetryAt: existing.nextRetryAt,
-        lastAttemptAt: existing.lastAttemptAt
-      };
+      if (existing.status === 'scheduled' && item.status !== 'published') {
+        return {
+          ...item,
+          type: existing.type,
+          text: existing.text,
+          mediaPaths: existing.mediaPaths,
+          mediaPath: existing.mediaPath,
+          finalMediaPaths: existing.finalMediaPaths,
+          finalMediaPath: existing.finalMediaPath,
+          status: 'scheduled',
+          facebookScheduledObjectId: existing.facebookScheduledObjectId,
+          facebookScheduledPostId: existing.facebookScheduledPostId,
+          facebookScheduledAt: existing.facebookScheduledAt,
+          facebookScheduledPublishTime: existing.facebookScheduledPublishTime,
+          livePostResolvedAt: existing.livePostResolvedAt,
+          publishToStory: existing.publishToStory,
+          storyStatus: existing.storyStatus,
+          storyPublishedAt: existing.storyPublishedAt,
+          storyPostId: existing.storyPostId,
+          storyRetryCount: existing.storyRetryCount,
+          nextStoryRetryAt: existing.nextStoryRetryAt,
+          lastStoryAttemptAt: existing.lastStoryAttemptAt,
+          storyLastError: existing.storyLastError,
+          firstCommentStatus: existing.firstCommentStatus || item.firstCommentStatus,
+          errorMessage: existing.errorMessage,
+          retryCount: existing.retryCount,
+          nextRetryAt: existing.nextRetryAt,
+          lastAttemptAt: existing.lastAttemptAt
+        };
+      }
+      return mergeQueueItemOperationalState(existing, item);
     });
     for (const item of current.queueItems) {
       const explicitlyDeleted = deletedQueueItemIds.has(item.id) || deletedCategoryIds.has(item.categoryId);
@@ -497,23 +613,26 @@ class BackendService {
 
     const scheduleSlots = incoming.scheduleSlots.map((slot) => {
       const existing = currentSlots.get(slot.id);
-      if (!existing || existing.status !== 'facebook-scheduled' || slot.status === 'published') {
+      if (!existing) {
         return slot;
       }
-      return {
-        ...slot,
-        status: 'facebook-scheduled',
-        assignedQueueItemId: existing.assignedQueueItemId,
-        facebookScheduledObjectId: existing.facebookScheduledObjectId,
-        facebookScheduledPostId: existing.facebookScheduledPostId,
-        facebookScheduledAt: existing.facebookScheduledAt,
-        facebookScheduledPublishTime: existing.facebookScheduledPublishTime,
-        livePostResolvedAt: existing.livePostResolvedAt,
-        errorMessage: existing.errorMessage,
-        retryCount: existing.retryCount,
-        nextRetryAt: existing.nextRetryAt,
-        lastAttemptAt: existing.lastAttemptAt
-      };
+      if (existing.status === 'facebook-scheduled' && slot.status !== 'published') {
+        return {
+          ...slot,
+          status: 'facebook-scheduled',
+          assignedQueueItemId: existing.assignedQueueItemId,
+          facebookScheduledObjectId: existing.facebookScheduledObjectId,
+          facebookScheduledPostId: existing.facebookScheduledPostId,
+          facebookScheduledAt: existing.facebookScheduledAt,
+          facebookScheduledPublishTime: existing.facebookScheduledPublishTime,
+          livePostResolvedAt: existing.livePostResolvedAt,
+          errorMessage: existing.errorMessage,
+          retryCount: existing.retryCount,
+          nextRetryAt: existing.nextRetryAt,
+          lastAttemptAt: existing.lastAttemptAt
+        };
+      }
+      return mergeScheduleSlotOperationalState(existing, slot);
     });
     for (const slot of current.scheduleSlots) {
       const explicitlyDeleted = deletedScheduleSlotIds.has(slot.id) || deletedCategoryIds.has(slot.categoryId) || deletedQueueItemIds.has(slot.assignedQueueItemId);
@@ -1561,48 +1680,7 @@ class BackendService {
   }
 
   async _processPendingStories() {
-    let processed = 0;
-    for (const item of this.rendererState.queueItems) {
-      if (!this._shouldRetryStory(item)) {
-        continue;
-      }
-      const token = this.pageTokens.get(item.pageId);
-      if (!shouldUseLivePublish({ token })) {
-        item.storyStatus = 'retrying';
-        item.storyLastError = 'No live Page token available. Reconnect Meta before Omelette can publish the Story.';
-        item.nextStoryRetryAt = new Date(Date.now() + 30 * 60_000).toISOString();
-        processed += 1;
-        continue;
-      }
-      try {
-        const storyResult = await this._publishStoryForQueueItem(item, token);
-        item.storyStatus = 'published';
-        item.storyPublishedAt = new Date().toISOString();
-        item.storyPostId = storyResult.post_id || storyResult.postId || storyResult.id || item.storyPostId || '';
-        item.storyRetryCount = 0;
-        item.nextStoryRetryAt = '';
-        item.lastStoryAttemptAt = item.storyPublishedAt;
-        item.storyLastError = '';
-      } catch (error) {
-        const diagnosis = classifyPublishError(error);
-        const attemptAt = new Date().toISOString();
-        const retryCount = (item.storyRetryCount || 0) + 1;
-        const retryMinutes = diagnosis.retryable ? (STORY_RETRY_BACKOFF_MINUTES[retryCount - 1] ?? null) : null;
-        item.lastStoryAttemptAt = attemptAt;
-        item.storyLastError = diagnosis.message;
-        if (retryMinutes) {
-          item.storyStatus = 'retrying';
-          item.storyRetryCount = retryCount;
-          item.nextStoryRetryAt = new Date(Date.now() + retryMinutes * 60_000).toISOString();
-        } else {
-          item.storyStatus = 'failed';
-          item.storyRetryCount = retryCount;
-          item.nextStoryRetryAt = '';
-        }
-      }
-      processed += 1;
-    }
-    return processed;
+    return 0;
   }
 
   _shouldRetryStory(item) {

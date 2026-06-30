@@ -539,12 +539,12 @@ function normalizeState(data) {
         mode: "copy",
         directory: ""
       },
-      defaultPublishToStory: false,
       defaultPageId: "",
       recentEmojis: [],
       emojiUsage: {},
       pages: [],
       ...rawSettings,
+      defaultPublishToStory: false,
       archive: normalizedArchive,
       recentEmojis,
       emojiUsage
@@ -585,54 +585,27 @@ function getArchiveSettings() {
 }
 
 function getStoryDefaultEnabled() {
-  return Boolean(state.data?.settings?.defaultPublishToStory);
+  return false;
 }
 
 function supportsStoryType(type) {
-  return type === "image" || type === "video";
+  return false;
 }
 
 function defaultStoryStatusForItem(item = {}) {
-  if (!item.publishToStory) {
-    return "none";
-  }
-  if (item.status === "scheduled") {
-    return "waiting-for-post";
-  }
-  if (item.status === "published") {
-    return "pending";
-  }
-  return "pending";
+  return "none";
 }
 
 function nextStoryStateForEditedItem(item = {}, publishToStory) {
-  if (!publishToStory) {
-    return {
-      publishToStory: false,
-      storyStatus: "none",
-      storyPublishedAt: "",
-      storyPostId: "",
-      storyRetryCount: 0,
-      nextStoryRetryAt: "",
-      lastStoryAttemptAt: "",
-      storyLastError: ""
-    };
-  }
-
-  const previousStatus = String(item.storyStatus || "");
-  const preservedStatus = ["published", "retrying", "failed", "waiting-for-post", "pending"].includes(previousStatus)
-    ? previousStatus
-    : "";
-  const storyStatus = preservedStatus || defaultStoryStatusForItem({ ...item, publishToStory: true });
   return {
-    publishToStory: true,
-    storyStatus,
-    storyPublishedAt: storyStatus === "published" ? item.storyPublishedAt || "" : item.storyPublishedAt || "",
-    storyPostId: storyStatus === "published" ? item.storyPostId || "" : item.storyPostId || "",
-    storyRetryCount: storyStatus === "published" ? 0 : Number(item.storyRetryCount) || 0,
-    nextStoryRetryAt: storyStatus === "published" ? "" : item.nextStoryRetryAt || "",
-    lastStoryAttemptAt: item.lastStoryAttemptAt || "",
-    storyLastError: storyStatus === "published" ? "" : item.storyLastError || ""
+    publishToStory: false,
+    storyStatus: "none",
+    storyPublishedAt: "",
+    storyPostId: "",
+    storyRetryCount: 0,
+    nextStoryRetryAt: "",
+    lastStoryAttemptAt: "",
+    storyLastError: ""
   };
 }
 
@@ -645,7 +618,7 @@ function normalizeQueueItem(item = {}) {
     finalMediaPaths: item?.finalMediaPaths,
     finalMediaPath: item?.finalMediaPath || "",
   });
-  const publishToStory = Boolean(item?.publishToStory) && supportsStoryType(normalizedMedia.type);
+  const publishToStory = false;
   return {
     ...item,
     id: item?.id || crypto.randomUUID(),
@@ -672,13 +645,13 @@ function normalizeQueueItem(item = {}) {
     firstCommentLastTargets: Array.isArray(item?.firstCommentLastTargets) ? item.firstCommentLastTargets : [],
     firstCommentLastError: item?.firstCommentLastError || "",
     publishToStory,
-    storyStatus: publishToStory ? item?.storyStatus || defaultStoryStatusForItem({ ...item, publishToStory }) : "none",
-    storyPublishedAt: publishToStory ? item?.storyPublishedAt || "" : "",
-    storyPostId: publishToStory ? item?.storyPostId || "" : "",
-    storyRetryCount: publishToStory ? Number(item?.storyRetryCount) || 0 : 0,
-    nextStoryRetryAt: publishToStory ? item?.nextStoryRetryAt || "" : "",
-    lastStoryAttemptAt: publishToStory ? item?.lastStoryAttemptAt || "" : "",
-    storyLastError: publishToStory ? item?.storyLastError || "" : "",
+    storyStatus: "none",
+    storyPublishedAt: "",
+    storyPostId: "",
+    storyRetryCount: 0,
+    nextStoryRetryAt: "",
+    lastStoryAttemptAt: "",
+    storyLastError: "",
     errorMessage: item?.errorMessage || "",
     ...normalizedMedia
   };
@@ -722,9 +695,7 @@ function setArchiveModalStatus(message) {
 }
 
 function storyOptionNoteForType(type) {
-  return supportsStoryType(type)
-    ? "Stories require image or video media and use the first selected file."
-    : "Stories are only available for image or video posts.";
+  return "";
 }
 
 function applyStoryDefaultToComposer() {
@@ -2508,7 +2479,6 @@ function renderQueueList() {
     const canPublishNow = !["scheduled", "published"].includes(item.status);
     const canModifyItem = item.status !== "scheduled";
     const commentStatusLabel = describeFirstCommentStatus(item);
-    const storyStatusLabel = describeStoryStatus(item);
     const card = document.createElement("article");
     card.className = "queue-card";
     card.draggable = true;
@@ -2526,15 +2496,11 @@ function renderQueueList() {
       <div class="badge-row">
         <span class="badge">${escapeHtml(item.status)}</span>
         <span class="badge">${escapeHtml(commentStatusLabel)}</span>
-        <span class="badge">${escapeHtml(storyStatusLabel)}</span>
         ${item.retryCount ? `<span class="badge">Retry ${item.retryCount}</span>` : ""}
         ${item.nextRetryAt ? `<span class="badge">Next ${escapeHtml(formatRetryTime(item.nextRetryAt))}</span>` : ""}
-        ${item.storyRetryCount ? `<span class="badge">Story retry ${item.storyRetryCount}</span>` : ""}
-        ${item.nextStoryRetryAt ? `<span class="badge">Story next ${escapeHtml(formatRetryTime(item.nextStoryRetryAt))}</span>` : ""}
         ${queueItemMediaCount(item) ? `<span class="badge">${queueItemMediaCount(item)} media</span>` : ""}
       </div>
       ${queueItemStatusDetail(item) ? `<div class="meta">Status detail: ${escapeHtml(queueItemStatusDetail(item))}</div>` : ""}
-      ${queueItemStoryDetail(item) ? `<div class="meta">Story detail: ${escapeHtml(queueItemStoryDetail(item))}</div>` : ""}
     `;
     card.addEventListener("dragstart", () => {
       state.dragQueueItemId = item.id;

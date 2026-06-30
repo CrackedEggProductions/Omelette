@@ -10,8 +10,8 @@
     <main class="shell">
       <section class="hero">
         <span class="eyebrow">Release Notes</span>
-        <h1>Omelette v0.5.5</h1>
-        <p>This release focuses on Story publishing controls, safer Facebook scheduling behavior for image posts, and more reliable retry handling around Meta publish failures.</p>
+        <h1>Omelette v0.5.8</h1>
+        <p>This release focuses on background uptime, boot launch behavior, and a cleaner tray-first desktop flow so Omelette can stay out of the way while it keeps working.</p>
         <nav class="nav">
           <a href="./index.html">Help Home</a>
           <a href="./getting-started.html">Getting Started</a>
@@ -22,24 +22,21 @@
       <section class="panel">
         <h2>Highlights</h2>
         <ul>
-          <li>New post and editor flows can now mark supported image and video posts for Story publishing.</li>
-          <li>Omelette now tracks Story status in the queue so pending, retrying, published, and failed Story outcomes are visible.</li>
-          <li>Manual publish now submits the Story alongside the feed post when Story publishing is enabled.</li>
-          <li>Story retries now back off correctly when Meta reports application request limits instead of immediately falling into a hard failure loop.</li>
-          <li>Previously failed Stories now stay failed instead of being retried on every publisher pass.</li>
-          <li>Scheduled image posts now stay local until their due time instead of being handed to Facebook early and left hidden on the Page timeline.</li>
-          <li>When Facebook keeps a scheduled post hidden, Omelette now reports that state explicitly instead of silently leaving the item unresolved.</li>
-          <li>Workflow tests now cover Story publishing, Story retry handling, hidden scheduled post detection, and due-time live publishing for image slots.</li>
+          <li>Packaged Omelette now registers itself to launch at Windows login automatically.</li>
+          <li>Login launches start hidden in the tray so the app comes up in the background instead of flashing the main window onto the desktop.</li>
+          <li>Standard close and minimize actions still keep Omelette running in the background, preserving the tray-first workflow.</li>
+          <li>Development runs stay unchanged because launch-at-login is only enabled for packaged builds.</li>
+          <li>Verification for this release covers the full `npm run verify` suite before packaging.</li>
         </ul>
       </section>
 
       <section class="panel">
         <h2>Recommended rollout checks</h2>
         <ol>
-          <li>Queue one image post with Story enabled and confirm the feed post succeeds first.</li>
-          <li>Verify the same post shows a sensible Story status afterward instead of flipping straight into repeated failures.</li>
-          <li>Schedule one image post for a future slot and confirm it stays local until the slot is actually due.</li>
-          <li>Open the Help menu and confirm the bundled release notes page reports v0.5.5.</li>
+          <li>Install or run the packaged build once and confirm Omelette appears in Windows startup apps.</li>
+          <li>Sign out or reboot, then confirm Omelette starts in the tray without opening the main window on login.</li>
+          <li>Use the tray icon to reopen the main window and confirm normal interaction still works afterward.</li>
+          <li>Open the Help menu and confirm the bundled release notes page reports v0.5.8.</li>
         </ol>
       </section>
     </main>

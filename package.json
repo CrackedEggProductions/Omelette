@@ -1,6 +1,6 @@
 {
   "name": "omelette-scheduler",
-  "version": "0.5.5",
+  "version": "0.5.8",
   "description": "Framework for the Omelette release: onboarding tokens and Comment Generator.",
   "main": "src/main.js",
   "scripts": {
@@ -20,6 +20,14 @@
   ],
   "author": "Cracked Egg Productions",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CrackedEggProductions/Omelette.git"
+  },
+  "homepage": "https://github.com/CrackedEggProductions/Omelette",
+  "bugs": {
+    "url": "https://github.com/CrackedEggProductions/Omelette/issues"
+  },
   "devDependencies": {
     "electron": "^41.3.0",
     "electron-builder": "^26.0.12",
@@ -48,6 +56,13 @@
     "directories": {
       "output": "dist"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "CrackedEggProductions",
+        "repo": "Omelette"
+      }
+    ],
     "win": {
       "target": [
         "nsis"
