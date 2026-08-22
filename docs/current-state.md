@@ -31,6 +31,8 @@ Deferred until last: Meta token onboarding completion and rollout.
   - archive normalization
   - publish simulation policy
   - backup/import state flow
+  - encrypted credential storage and legacy plaintext migration
+  - renderer DOM and backend IPC contracts
 
 ## Implemented Areas
 
@@ -45,7 +47,7 @@ Deferred until last: Meta token onboarding completion and rollout.
 - queue and scheduling flows exist
 - calendar and editor flows exist
 - publish-now flow exists, including local simulation paths when live token conditions are not available
-- metrics and status surfaces exist in the UI
+- connection and publishing status surfaces exist in the UI
 
 ### Comment Generator
 

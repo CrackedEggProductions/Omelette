@@ -31,8 +31,8 @@
         <div class="banner-column banner-column-tools">
           <p class="eyebrow">Tools</p>
           <div class="banner-tool-buttons">
-            <button id="comment-generator-toolbar-button" class="button button-secondary" type="button">Promo Builder</button>
-            <button id="reply-manager-toolbar-button" class="button button-secondary" type="button">Reply Manager</button>
+            <button id="comment-generator-toolbar-button" class="button button-secondary" type="button">Comment Generator</button>
+            <button id="post-now-toolbar-button" class="button button-secondary" type="button">Post Now</button>
           </div>
         </div>
         <div class="banner-column banner-column-pages">
@@ -83,44 +83,6 @@
 
       </main>
 
-      <main id="metrics-screen" class="workspace metrics-screen hidden">
-        <section class="panel metrics-panel">
-          <div class="section-head">
-            <div>
-              <h2>Page Metrics</h2>
-              <div class="muted">Non-monetized Page and post performance for the selected Page.</div>
-            </div>
-            <div class="metrics-controls">
-              <select id="metrics-page-select"></select>
-              <select id="metrics-range-select">
-                <option value="7">Last 7 days</option>
-                <option value="28" selected>Last 28 days</option>
-                <option value="90">Last 90 days</option>
-              </select>
-              <button id="metrics-refresh-button" class="button" type="button">Refresh metrics</button>
-            </div>
-          </div>
-          <div class="metrics-hero">
-            <img class="metrics-logo" src="./assets/logo.png" alt="AuntieBee logo" />
-            <div class="metrics-hero-copy muted">Page-level performance at a glance.</div>
-            <img class="metrics-logo" src="./assets/cracked-egg-logo.png" alt="Cracked Egg logo" />
-          </div>
-          <div id="metrics-status" class="muted">Select a Page and refresh metrics.</div>
-          <div id="metrics-summary-grid" class="metrics-summary-grid"></div>
-          <section class="metrics-section">
-            <div class="section-head">
-              <h3>Daily Trend</h3>
-            </div>
-            <div id="metrics-daily-table" class="metrics-table-wrap"></div>
-          </section>
-          <section class="metrics-section">
-            <div class="section-head">
-              <h3>Recent Posts</h3>
-            </div>
-            <div id="metrics-posts-table" class="metrics-table-wrap"></div>
-          </section>
-        </section>
-      </main>
     </div>
 
     <div id="day-detail-modal" class="modal hidden">
@@ -258,6 +220,12 @@
         <form id="queue-form" class="composer-form">
           <div class="composer-layout">
             <div class="composer-fields stack">
+              <div id="queue-page-row" class="hidden">
+                <label>
+                  Page
+                  <select id="queue-page-select"></select>
+                </label>
+              </div>
               <div id="active-category-banner" class="card">Select a category to start adding posts.</div>
               <select id="queue-type" required>
                 <option value="text">Text</option>
@@ -283,7 +251,7 @@
                 <div class="muted">Generated comments pull one random entry from each configured bucket, in order.</div>
                 <textarea id="queue-first-comment" rows="6" placeholder="Optional first comment"></textarea>
               </div>
-              <label>
+              <label id="queue-position-row">
                 Queue position
                 <select id="queue-position">
                   <option value="bottom">Add to bottom</option>
@@ -405,6 +373,10 @@
     <script src="./shared/archive-settings.js"></script>
     <script src="./archive-ui.js"></script>
     <script src="./archive-controller.js"></script>
+    <script src="./calendar-utils.js"></script>
+    <script src="./calendar-view.js"></script>
+    <script src="./comment-generator-controller.js"></script>
+    <script src="./media-preview.js"></script>
     <script src="./settings-controller.js"></script>
     <script src="./emoji-catalog.js"></script>
     <script src="./app.js"></script>

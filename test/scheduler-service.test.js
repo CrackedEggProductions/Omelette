@@ -99,6 +99,100 @@ test('scheduler fails due slots until live onboarding provides a Page token', as
   });
 });
 
+test('Page token refreshes are cached between publisher passes', async () => {
+  await withService(async (service) => {
+    let fetchCount = 0;
+    service.onboarding.fetchPageList = async () => {
+      fetchCount += 1;
+      return [{ id: 'page-1', name: 'Page 1', access_token: 'page-token' }];
+    };
+    service.nextPageTokenRefreshAt = 0;
+    service.cachedPages = [];
+
+    await service._refreshPageTokens({ force: true });
+    await service._refreshPageTokens();
+
+    assert.equal(fetchCount, 1);
+    assert.equal(service.pageTokens.get('page-1'), 'page-token');
+  });
+});
+
+test('Page connection checks classify startup network failures as transient', async () => {
+  await withService(async (service) => {
+    const oauthClient = require(oauthClientModulePath);
+    const originalFetchJson = oauthClient.fetchJson;
+    try {
+      oauthClient.fetchJson = async () => {
+        const error = new Error('getaddrinfo ENOTFOUND graph.facebook.com');
+        error.code = 'ENOTFOUND';
+        throw error;
+      };
+
+      const result = await service._testPage({
+        id: 'page-1',
+        name: 'Page 1',
+        access_token: 'page-token'
+      });
+
+      assert.equal(result.ok, false);
+      assert.equal(result.transient, true);
+      assert.equal(result.reconnectRequired, false);
+      assert.match(result.message, /retry/i);
+    } finally {
+      oauthClient.fetchJson = originalFetchJson;
+    }
+  });
+});
+
+test('Page connection checks reserve reconnect-required status for Meta token rejection', async () => {
+  await withService(async (service) => {
+    const oauthClient = require(oauthClientModulePath);
+    const originalFetchJson = oauthClient.fetchJson;
+    try {
+      oauthClient.fetchJson = async () => {
+        const error = new Error('Invalid OAuth access token.');
+        error.payload = { error: { code: 190, message: 'Invalid OAuth access token.' } };
+        throw error;
+      };
+
+      const result = await service._testPage({
+        id: 'page-1',
+        name: 'Page 1',
+        access_token: 'page-token'
+      });
+
+      assert.equal(result.ok, false);
+      assert.equal(result.transient, false);
+      assert.equal(result.reconnectRequired, true);
+      assert.match(result.message, /Reconnect Meta/i);
+    } finally {
+      oauthClient.fetchJson = originalFetchJson;
+    }
+  });
+});
+
+test('syncing an unchanged Page list does not rewrite renderer state', async () => {
+  await withService(async (service) => {
+    const stateStore = require(stateStoreModulePath);
+    const originalSaveRendererState = stateStore.saveRendererState;
+    service.rendererState.settings.pages = [{ id: 'page-1', name: 'Page 1' }];
+    service.rendererState.settings.defaultPageId = 'page-1';
+    let saveCount = 0;
+    stateStore.saveRendererState = async (state) => {
+      saveCount += 1;
+      return originalSaveRendererState(state);
+    };
+    try {
+      const pages = await service._syncRendererPages([{ id: 'page-1', name: 'Page 1', access_token: 'secret' }]);
+
+      assert.deepEqual(pages, [{ id: 'page-1', name: 'Page 1' }]);
+      assert.equal(saveCount, 0);
+    } finally {
+      stateStore.saveRendererState = originalSaveRendererState;
+    }
+  });
+});
+
 test('scheduler prunes due slots that never had queued content', async () => {
   await withService(async (service) => {
     const now = Date.now();
@@ -179,6 +273,37 @@ test('loadState prunes stale no-content failures and overdue empty scheduled slo
     assert.equal(state.scheduleSlots.some((slot) => slot.id === 'slot-failed-empty'), false);
     assert.equal(state.scheduleSlots.some((slot) => slot.id === 'slot-overdue-empty'), false);
     assert.equal(state.scheduleSlots.some((slot) => slot.id === 'slot-future-empty'), true);
+  });
+});
+
+test('loadState realigns active slot publish times to the scheduled time', async () => {
+  await withService(async (service) => {
+    const now = Date.now();
+    const stateStore = require(stateStoreModulePath);
+    const scheduledAt = new Date(now + 60 * 60_000).toISOString();
+    const jitteredPublishAt = new Date(now + 64 * 60_000 + 12_750).toISOString();
+
+    await stateStore.saveRendererState({
+      settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
+      categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
+      queueItems: [],
+      scheduleSlots: [
+        {
+          id: 'slot-jittered',
+          pageId: 'page-1',
+          categoryId: 'cat-1',
+          scheduledAt,
+          publishAt: jitteredPublishAt,
+          status: 'scheduled'
+        }
+      ]
+    });
+
+    const state = await service.loadState();
+    const slot = state.scheduleSlots.find((entry) => entry.id === 'slot-jittered');
+
+    assert.equal(slot?.scheduledAt, scheduledAt);
+    assert.equal(slot?.publishAt, scheduledAt);
   });
 });
 
@@ -882,7 +1007,138 @@ test('live publish uses the multi-photo flow when a queue item has multiple imag
   });
 });
 
-test('manual publish ignores legacy Story flags', async () => {
+test('live video publish falls back to a regular Facebook video when Reel publishing fails', async () => {
+  await withService(async (service) => {
+    const oauthClient = require(oauthClientModulePath);
+    const originalStartReelUpload = oauthClient.startReelUpload;
+    const originalPublishRegularVideo = oauthClient.publishRegularVideo;
+    service.pageTokens.set('page-1', 'page-token');
+    try {
+      oauthClient.startReelUpload = async () => {
+        throw new Error('Reels are unavailable for this Page');
+      };
+      let fallbackPayload = null;
+      oauthClient.publishRegularVideo = async (payload) => {
+        fallbackPayload = payload;
+        return { id: 'regular-video-1', post_id: 'page-1_regular-video-1' };
+      };
+
+      const result = await service._publishQueueItemLive({
+        id: 'video-item',
+        pageId: 'page-1',
+        categoryId: 'cat-1',
+        type: 'video',
+        text: 'Fallback video',
+        mediaPaths: ['C:\\Archive\\video.mp4'],
+        finalMediaPaths: ['C:\\Archive\\video.mp4']
+      });
+
+      assert.equal(result.post_id, 'page-1_regular-video-1');
+      assert.equal(fallbackPayload.filePath, 'C:\\Archive\\video.mp4');
+      assert.equal(fallbackPayload.description, 'Fallback video');
+      assert.equal(fallbackPayload.scheduledPublishTime, null);
+    } finally {
+      oauthClient.startReelUpload = originalStartReelUpload;
+      oauthClient.publishRegularVideo = originalPublishRegularVideo;
+    }
+  });
+});
+
+test('manual publish keeps the item published in memory when confirmation cannot be persisted', async () => {
+  await withService(async (service) => {
+    const oauthClient = require(oauthClientModulePath);
+    const stateStore = require(stateStoreModulePath);
+    const originalPublishPhoto = oauthClient.publishPhoto;
+    const originalSaveRendererState = stateStore.saveRendererState;
+    service.pageTokens.set('page-1', 'page-token');
+    service._refreshPageTokens = async () => [];
+    try {
+      oauthClient.publishPhoto = async () => ({
+        id: 'photo-object-1',
+        post_id: 'page-1_photo-object-1'
+      });
+      await service.saveState({
+        settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
+        categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
+        queueItems: [{
+          id: 'manual-persist-failure',
+          pageId: 'page-1',
+          categoryId: 'cat-1',
+          type: 'image',
+          text: 'This reached Facebook',
+          mediaPaths: ['C:\\Archive\\published.png'],
+          finalMediaPaths: ['C:\\Archive\\published.png'],
+          status: 'queued',
+          createdAt: new Date().toISOString(),
+          order: 1
+        }],
+        scheduleSlots: []
+      });
+      stateStore.saveRendererState = async (state) => {
+        if (state.queueItems.some((item) => item.status === 'published')) {
+          throw new Error('disk full');
+        }
+        return originalSaveRendererState(state);
+      };
+
+      await assert.rejects(
+        service.publishQueueItemNow('manual-persist-failure'),
+        /published.*could not save|could not save.*published/i
+      );
+
+      const item = service.rendererState.queueItems.find((entry) => entry.id === 'manual-persist-failure');
+      assert.equal(item.status, 'published');
+      assert.equal(item.publishedPostId, 'page-1_photo-object-1');
+      assert.doesNotMatch(item.errorMessage, /disk full/i);
+    } finally {
+      oauthClient.publishPhoto = originalPublishPhoto;
+      stateStore.saveRendererState = originalSaveRendererState;
+    }
+  });
+});
+
+test('direct publish keeps its published record when confirmation cannot be persisted', async () => {
+  await withService(async (service) => {
+    const oauthClient = require(oauthClientModulePath);
+    const stateStore = require(stateStoreModulePath);
+    const originalPublishPhoto = oauthClient.publishPhoto;
+    const originalSaveRendererState = stateStore.saveRendererState;
+    service.pageTokens.set('page-1', 'page-token');
+    service._refreshPageTokens = async () => [];
+    try {
+      oauthClient.publishPhoto = async () => ({
+        id: 'direct-object-1',
+        post_id: 'page-1_direct-object-1'
+      });
+      stateStore.saveRendererState = async (state) => {
+        if (state.queueItems.some((item) => item.status === 'published')) {
+          throw new Error('disk full');
+        }
+        return originalSaveRendererState(state);
+      };
+
+      await assert.rejects(
+        service.publishDirectPost({
+          pageId: 'page-1',
+          type: 'image',
+          text: 'Direct post reached Facebook',
+          mediaPaths: ['C:\\Archive\\direct.png'],
+          finalMediaPaths: ['C:\\Archive\\direct.png']
+        }),
+        /published.*could not save|could not save.*published/i
+      );
+
+      const item = service.rendererState.queueItems.find((entry) => entry.origin === 'direct');
+      assert.equal(item.status, 'published');
+      assert.equal(item.publishedPostId, 'page-1_direct-object-1');
+    } finally {
+      oauthClient.publishPhoto = originalPublishPhoto;
+      stateStore.saveRendererState = originalSaveRendererState;
+    }
+  });
+});
+
+test('manual publish strips legacy Story fields', async () => {
   await withService(async (service) => {
     const oauthClient = require(oauthClientModulePath);
     const originalPublishPhoto = oauthClient.publishPhoto;
@@ -923,65 +1179,80 @@ test('manual publish ignores legacy Story flags', async () => {
 
       assert.equal(result.ok, true);
       assert.equal(item?.status, 'published');
-      assert.equal(item?.publishToStory, false);
-      assert.equal(item?.storyStatus, 'none');
-      assert.equal(item?.storyPostId, '');
-      assert.equal(item?.storyRetryCount, 0);
+      assert.equal(Object.hasOwn(item, 'publishToStory'), false);
+      assert.equal(Object.hasOwn(item, 'storyStatus'), false);
+      assert.equal(Object.hasOwn(item, 'storyPostId'), false);
+      assert.equal(Object.hasOwn(item, 'storyRetryCount'), false);
     } finally {
       oauthClient.publishPhoto = originalPublishPhoto;
     }
   });
 });
 
-test('publisher skips legacy pending Story work', async () => {
+test('manual publish marks the matching overdue slot published', async () => {
   await withService(async (service) => {
+    const oauthClient = require(oauthClientModulePath);
+    const originalPublishPhoto = oauthClient.publishPhoto;
+    const now = Date.now();
     service.pageTokens.set('page-1', 'page-token');
     service._refreshPageTokens = async () => [];
+    try {
+      oauthClient.publishPhoto = async ({ filePath, caption }) => ({
+        id: 'feed-post-2',
+        post_id: 'page-1_feed-post-2',
+        filePath,
+        caption
+      });
 
-    await service.saveState({
-      settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
-      categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
-      queueItems: [
-        {
-          id: 'published-item',
-          pageId: 'page-1',
-          categoryId: 'cat-1',
-          type: 'image',
-          text: 'Published already',
-          mediaPaths: ['C:\\Archive\\story.png'],
-          finalMediaPaths: ['C:\\Archive\\story.png'],
-          publishToStory: true,
-          status: 'published',
-          publishedAt: new Date().toISOString(),
-          publishedPostId: 'page-1_feed-post-1',
-          storyStatus: 'pending',
-          storyRetryCount: 4,
-          nextStoryRetryAt: new Date(Date.now() - 1_000).toISOString(),
-          lastStoryAttemptAt: new Date().toISOString(),
-          storyLastError: 'Legacy story state',
-          createdAt: new Date().toISOString(),
-          order: 1
-        }
-      ],
-      scheduleSlots: []
-    });
+      await service.saveState({
+        settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
+        categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
+        queueItems: [
+          {
+            id: 'scheduled-item',
+            pageId: 'page-1',
+            categoryId: 'cat-1',
+            type: 'image',
+            text: 'Due right now',
+            mediaPaths: ['C:\\Archive\\due.png'],
+            finalMediaPaths: ['C:\\Archive\\due.png'],
+            status: 'queued',
+            createdAt: new Date(now - 120_000).toISOString(),
+            order: 1
+          }
+        ],
+        scheduleSlots: [
+          {
+            id: 'slot-due-manual',
+            pageId: 'page-1',
+            categoryId: 'cat-1',
+            scheduledAt: new Date(now - 60_000).toISOString(),
+            publishAt: new Date(now - 60_000).toISOString(),
+            status: 'scheduled'
+          }
+        ]
+      });
 
-    const result = await service.runPublisherNow();
-    const state = await service.loadState();
-    const item = state.queueItems.find((entry) => entry.id === 'published-item');
+      const result = await service.publishQueueItemNow('scheduled-item');
+      const state = await service.loadState();
+      const item = state.queueItems.find((entry) => entry.id === 'scheduled-item');
+      const slot = state.scheduleSlots.find((entry) => entry.id === 'slot-due-manual');
 
-    assert.equal(result.storyRetried, 0);
-    assert.equal(item?.publishToStory, false);
-    assert.equal(item?.storyStatus, 'none');
-    assert.equal(item?.storyRetryCount, 0);
-    assert.equal(item?.nextStoryRetryAt, '');
-    assert.equal(item?.storyLastError, '');
+      assert.equal(result.ok, true);
+      assert.equal(item?.status, 'published');
+      assert.equal(slot?.status, 'published');
+      assert.equal(slot?.assignedQueueItemId, 'scheduled-item');
+      assert.equal(slot?.publishedPostId, 'page-1_feed-post-2');
+    } finally {
+      oauthClient.publishPhoto = originalPublishPhoto;
+    }
   });
 });
 
-test('loadState clears legacy Story fields', async () => {
+test('loadState removes legacy Story fields', async () => {
   await withService(async (service) => {
-    await service.saveState({
+    const stateStore = require(stateStoreModulePath);
+    await stateStore.saveRendererState({
       settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
       categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
       queueItems: [
@@ -1012,14 +1283,17 @@ test('loadState clears legacy Story fields', async () => {
     const state = await service.loadState();
     const item = state.queueItems.find((entry) => entry.id === 'legacy-story-item');
 
-    assert.equal(item?.publishToStory, false);
-    assert.equal(item?.storyStatus, 'none');
-    assert.equal(item?.storyRetryCount, 0);
-    assert.equal(item?.nextStoryRetryAt, '');
-    assert.equal(item?.lastStoryAttemptAt, '');
-    assert.equal(item?.storyLastError, '');
-    assert.equal(item?.storyPostId, '');
-    assert.equal(item?.storyPublishedAt, '');
+    assert.equal(Object.hasOwn(item, 'publishToStory'), false);
+    assert.equal(Object.hasOwn(item, 'storyStatus'), false);
+    assert.equal(Object.hasOwn(item, 'storyRetryCount'), false);
+    assert.equal(Object.hasOwn(item, 'nextStoryRetryAt'), false);
+    assert.equal(Object.hasOwn(item, 'lastStoryAttemptAt'), false);
+    assert.equal(Object.hasOwn(item, 'storyLastError'), false);
+    assert.equal(Object.hasOwn(item, 'storyPostId'), false);
+    assert.equal(Object.hasOwn(item, 'storyPublishedAt'), false);
+    const persisted = JSON.parse(await fs.readFile(path.join(process.env.OMELETTE_CONFIG_DIR, 'omelette-state.json'), 'utf8'));
+    assert.equal(Object.hasOwn(persisted.renderer.queueItems[0], 'publishToStory'), false);
+    assert.equal(Object.hasOwn(persisted.renderer.queueItems[0], 'storyStatus'), false);
   });
 });
 
@@ -1042,14 +1316,9 @@ test('saveState preserves newer published queue and slot state over a stale rend
           text: 'Already published',
           mediaPaths: ['C:\\Archive\\story.png'],
           finalMediaPaths: ['C:\\Archive\\story.png'],
-          publishToStory: true,
           status: 'published',
           publishedAt,
           publishedPostId: 'page-1_feed-post-1',
-          storyStatus: 'failed',
-          storyRetryCount: 6,
-          lastStoryAttemptAt: lastAttemptAt,
-          storyLastError: '(#4) Application request limit reached',
           lastAttemptAt,
           createdAt: new Date(now - 60 * 60_000).toISOString(),
           order: 1
@@ -1082,14 +1351,9 @@ test('saveState preserves newer published queue and slot state over a stale rend
           text: 'Already published',
           mediaPaths: ['C:\\Archive\\story.png'],
           finalMediaPaths: ['C:\\Archive\\story.png'],
-          publishToStory: true,
           status: 'queued',
           publishedAt: '',
           publishedPostId: '',
-          storyStatus: 'pending',
-          storyRetryCount: 0,
-          lastStoryAttemptAt: '',
-          storyLastError: '',
           lastAttemptAt: '',
           createdAt: new Date(now - 60 * 60_000).toISOString(),
           order: 1
@@ -1116,86 +1380,8 @@ test('saveState preserves newer published queue and slot state over a stale rend
 
     assert.equal(item?.status, 'published');
     assert.equal(item?.publishedPostId, 'page-1_feed-post-1');
-    assert.equal(item?.publishToStory, false);
-    assert.equal(item?.storyStatus, 'none');
-    assert.equal(item?.storyRetryCount, 0);
-    assert.equal(item?.storyLastError, '');
     assert.equal(slot?.status, 'published');
     assert.equal(slot?.assignedQueueItemId, 'item-1');
     assert.equal(slot?.publishedPostId, 'page-1_feed-post-1');
-  });
-});
-
-test('saveState clears legacy Story state from stale published snapshots', async () => {
-  await withService(async (service) => {
-    const now = Date.now();
-    const publishedAt = new Date(now - 10 * 60_000).toISOString();
-    const staleStorySnapshotAt = new Date(now - 9 * 60_000).toISOString();
-
-    await service.saveState({
-      settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
-      categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
-      queueItems: [
-        {
-          id: 'item-1',
-          pageId: 'page-1',
-          categoryId: 'cat-1',
-          type: 'image',
-          text: 'Keep the newer Story state',
-          mediaPaths: ['C:\\Archive\\story.png'],
-          finalMediaPaths: ['C:\\Archive\\story.png'],
-          publishToStory: true,
-          status: 'published',
-          publishedAt,
-          publishedPostId: 'page-1_feed-post-1',
-          storyStatus: 'retrying',
-          storyRetryCount: 4,
-          nextStoryRetryAt: new Date(now + 5 * 60_000).toISOString(),
-          lastStoryAttemptAt: staleStorySnapshotAt,
-          storyLastError: 'Service temporarily unavailable',
-          createdAt: new Date(now - 60 * 60_000).toISOString(),
-          order: 1
-        }
-      ],
-      scheduleSlots: []
-    });
-
-    await service.saveState({
-      settings: { pages: [{ id: 'page-1', name: 'Page 1' }] },
-      categories: [{ id: 'cat-1', pageId: 'page-1', name: 'Daily' }],
-      queueItems: [
-        {
-          id: 'item-1',
-          pageId: 'page-1',
-          categoryId: 'cat-1',
-          type: 'image',
-          text: 'Keep the newer Story state',
-          mediaPaths: ['C:\\Archive\\story.png'],
-          finalMediaPaths: ['C:\\Archive\\story.png'],
-          publishToStory: true,
-          status: 'published',
-          publishedAt,
-          publishedPostId: 'page-1_feed-post-1',
-          storyStatus: 'pending',
-          storyRetryCount: 0,
-          nextStoryRetryAt: '',
-          lastStoryAttemptAt: staleStorySnapshotAt,
-          storyLastError: '',
-          createdAt: new Date(now - 60 * 60_000).toISOString(),
-          order: 1
-        }
-      ],
-      scheduleSlots: []
-    });
-
-    const state = await service.loadState();
-    const item = state.queueItems.find((entry) => entry.id === 'item-1');
-
-    assert.equal(item?.publishToStory, false);
-    assert.equal(item?.storyStatus, 'none');
-    assert.equal(item?.storyRetryCount, 0);
-    assert.equal(item?.nextStoryRetryAt, '');
-    assert.equal(item?.lastStoryAttemptAt, '');
-    assert.equal(item?.storyLastError, '');
   });
 });

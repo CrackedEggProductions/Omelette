@@ -1,6 +1,6 @@
 # Omelette
 
-Omelette is Cracked Egg Productions' local-first scheduling app. The scheduler, Comment Generator, archive handling, metrics view, and local persistence are already in the repo; the project is no longer in scaffold-stage.
+Omelette is Cracked Egg Productions' local-first scheduling app. The scheduler, Comment Generator, archive handling, and local persistence are already in the repo; the project is no longer in scaffold-stage.
 
 ## Current Status
 

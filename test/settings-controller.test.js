@@ -10,6 +10,7 @@ function createElement(overrides = {}) {
     textContent: '',
     innerHTML: '',
     value: '',
+    style: {},
     classList: {
       add: (...tokens) => tokens.forEach((token) => classes.add(token)),
       remove: (...tokens) => tokens.forEach((token) => classes.delete(token)),
@@ -59,6 +60,9 @@ function createSettingsHarness(overrides = {}) {
     onboardingPageSelection: createElement(),
     onboardingPageList: createElement(),
     bannerStatusMessage: createElement(),
+    startOnboardingButton: createElement(),
+    retestOnboardingButton: createElement(),
+    refreshOnboardingPagesButton: createElement(),
     ...(overrides.elements || {})
   };
   const state = {
@@ -130,7 +134,7 @@ function createSettingsHarness(overrides = {}) {
           userTokenIsLongLived: true,
           userTokenExpiresAt: null,
           grantedScopes: ['pages_manage_posts'],
-          storageMode: 'plain-fallback',
+          storageMode: 'electron-safe-storage',
           pageCount: 0,
           defaultPageId: ''
         })
@@ -188,6 +192,83 @@ test('settings controller refreshPageStatuses stores page results and defaults',
   assert.equal(counts.render, 1);
 });
 
+test('settings controller retries transient Page checks without starting onboarding', async () => {
+  let scheduledRetry = null;
+  let requestCount = 0;
+  const { controller, state } = createSettingsHarness({
+    windowObject: {
+      setTimeout(callback, delayMs) {
+        assert.equal(delayMs, 5_000);
+        scheduledRetry = callback;
+        return 1;
+      },
+      clearTimeout() {},
+      schedulerApi: {
+        testAllConnections: async () => {
+          requestCount += 1;
+          return {
+            results: [{
+              pageId: 'page-1',
+              ok: requestCount > 1,
+              transient: requestCount === 1,
+              reconnectRequired: false,
+              message: requestCount === 1 ? 'Internet is not ready; retrying.' : 'Page token validated.'
+            }],
+            pages: [{ id: 'page-1', name: 'Main Page' }]
+          };
+        }
+      }
+    }
+  });
+
+  await controller.refreshPageStatuses();
+
+  assert.equal(state.pageStatuses.get('page-1').transient, true);
+  assert.equal(typeof scheduledRetry, 'function');
+
+  await scheduledRetry();
+
+  assert.equal(requestCount, 2);
+  assert.equal(state.pageStatuses.get('page-1').ok, true);
+});
+
+test('settings controller preserves a successful Page status during a transient outage', async () => {
+  const { controller, state } = createSettingsHarness({
+    windowObject: {
+      setTimeout() {
+        return 1;
+      },
+      clearTimeout() {},
+      schedulerApi: {
+        testAllConnections: async () => ({
+          results: [{
+            pageId: 'page-1',
+            ok: false,
+            transient: true,
+            reconnectRequired: false,
+            message: 'Meta is temporarily unreachable. Omelette will retry automatically.'
+          }],
+          pages: [{ id: 'page-1', name: 'Main Page' }]
+        })
+      }
+    }
+  });
+  state.pageStatuses.set('page-1', {
+    pageId: 'page-1',
+    ok: true,
+    transient: false,
+    message: 'Page token validated.'
+  });
+
+  await controller.refreshPageStatuses();
+
+  const status = state.pageStatuses.get('page-1');
+  assert.equal(status.ok, true);
+  assert.equal(status.transient, true);
+  assert.equal(status.stale, true);
+  assert.match(status.message, /Last validated successfully/);
+});
+
 test('settings controller submitSettings refreshes onboarding state and page status', async () => {
   const { archiveCalls, controller, counts, elements, state } = createSettingsHarness({
     windowObject: {
@@ -203,7 +284,7 @@ test('settings controller submitSettings refreshes onboarding state and page sta
             userTokenIsLongLived: true,
             userTokenExpiresAt: null,
             grantedScopes: ['pages_manage_posts'],
-            storageMode: 'plain-fallback',
+            storageMode: 'electron-safe-storage',
             pageCount: 1,
             defaultPageId: 'page-1'
           })
@@ -328,7 +409,50 @@ test('settings controller loads onboarding diagnostics', async () => {
 
   assert.match(harness.elements.onboardingDiagnosticsBody.innerHTML, /Long-lived/);
   assert.match(harness.elements.onboardingDiagnosticsBody.innerHTML, /pages_manage_posts/);
-  assert.match(harness.elements.onboardingDiagnosticsBody.innerHTML, /plain-fallback/);
+  assert.match(harness.elements.onboardingDiagnosticsBody.innerHTML, /electron-safe-storage/);
+});
+
+test('settings controller shows app setup as incomplete when diagnostics say it is unavailable', () => {
+  const harness = createSettingsHarness();
+  harness.state.onboardingWizard.diagnostics = {
+    appConfigured: false,
+    hasUserToken: false,
+    needsReconnect: true
+  };
+
+  harness.controller.renderOnboardingWizard();
+
+  assert.match(harness.elements.onboardingStepList.innerHTML, /does not currently have the internal Meta app credentials/i);
+});
+
+test('settings controller does not advertise reconnect when stored Pages are healthy', () => {
+  const harness = createSettingsHarness();
+  harness.state.data.settings.pages = [{ id: 'page-1', name: 'Main Page' }];
+  harness.state.onboardingWizard.availablePages = [{ id: 'page-1', name: 'Main Page' }];
+  harness.state.onboardingWizard.diagnostics = {
+    appConfigured: true,
+    hasUserToken: true,
+    needsReconnect: false
+  };
+
+  harness.controller.renderOnboardingWizard();
+
+  assert.equal(harness.elements.startOnboardingButton.textContent, 'Manage Meta Connection');
+});
+
+test('settings controller advertises reconnect only when diagnostics require it', () => {
+  const harness = createSettingsHarness();
+  harness.state.data.settings.pages = [{ id: 'page-1', name: 'Main Page' }];
+  harness.state.onboardingWizard.availablePages = [{ id: 'page-1', name: 'Main Page' }];
+  harness.state.onboardingWizard.diagnostics = {
+    appConfigured: true,
+    hasUserToken: true,
+    needsReconnect: true
+  };
+
+  harness.controller.renderOnboardingWizard();
+
+  assert.equal(harness.elements.startOnboardingButton.textContent, 'Reconnect Meta');
 });
 
 test('settings controller loads onboarding config into internal state', async () => {

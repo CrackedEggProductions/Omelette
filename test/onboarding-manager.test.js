@@ -195,3 +195,15 @@ test('onboarding manager diagnostics report expired tokens as reconnect-required
   assert.equal(diagnostics.userTokenStatus, 'expired');
   assert.equal(diagnostics.needsReconnect, true);
 });
+
+test('onboarding manager reports hosted app configuration ready without a local app secret', () => {
+  const manager = new OnboardingManager();
+
+  const diagnostics = manager.buildDiagnostics({
+    appId: 'hosted-app-id',
+    appSecret: '',
+    redirectUri: 'https://omelette-auth.example.com/omelette/auth/callback'
+  });
+
+  assert.equal(diagnostics.appConfigured, true);
+});

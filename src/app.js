@@ -1,6 +1,6 @@
 const state = {
   data: { settings: {}, categories: [], queueItems: [], scheduleSlots: [] },
-  activeScreen: "schedule",
+  composerMode: "queue",
   selectedDate: "",
   visibleDate: new Date(),
   viewMode: "month",
@@ -13,6 +13,7 @@ const state = {
   dragSlotId: "",
   selectedSlotId: "",
   activeCategoryId: "",
+  directPostPageId: "",
   pageStatuses: new Map(),
   editingCategoryId: "",
   editingPostId: "",
@@ -36,22 +37,51 @@ const state = {
     diagnostics: null
   },
   onboardingRequired: false,
-  metrics: {
-    selectedPageId: "",
-    rangeDays: 28,
-    loading: false,
-    error: "",
-    summary: null,
-    daily: [],
-    posts: []
-  },
   publishingQueueItemIds: new Set()
 };
 
+const calendarUtils = window.OmeletteCalendarUtils;
+if (!calendarUtils) {
+  throw new Error("OmeletteCalendarUtils is not available.");
+}
+const createCalendarView = window.OmeletteCalendarView?.createCalendarView;
+if (typeof createCalendarView !== "function") {
+  throw new Error("OmeletteCalendarView.createCalendarView is not available.");
+}
+const {
+  addDays,
+  addMonths,
+  buildMonthDates,
+  ensureValidDate,
+  formatShortDate,
+  formatTime,
+  startOfDay,
+  startOfMonth,
+  startOfWeek,
+  toDateKey
+} = calendarUtils;
+const mediaPreviewApi = window.OmeletteMediaPreview;
+if (!mediaPreviewApi) {
+  throw new Error("OmeletteMediaPreview is not available.");
+}
+const {
+  buildPreviewMediaPaths,
+  createMediaPreviewController,
+  isImagePath,
+  isVideoPath,
+  mediaSelectionLabel,
+  movePathIndex,
+  normalizeMediaPathList,
+  normalizeQueueItemMedia,
+  normalizeSelectedMediaPaths,
+  queueItemMediaCount,
+  toFileUrl
+} = mediaPreviewApi;
+
 const SCHEDULE_HORIZON_DAYS = 365;
-const SCHEDULE_JITTER_MINUTES = 5;
+const SCHEDULE_JITTER_MINUTES = 0;
 const SCHEDULE_JITTER_MS = SCHEDULE_JITTER_MINUTES * 60_000;
-const PAGE_STATUS_REFRESH_INTERVAL_MS = 60_000;
+const PAGE_STATUS_REFRESH_INTERVAL_MS = 900_000;
 const EMOJI_RECENT_DISPLAY_LIMIT = 5;
 const EMOJI_RECENT_STORAGE_LIMIT = 10;
 const EMOJI_FREQUENT_DISPLAY_LIMIT = 10;
@@ -76,10 +106,41 @@ function appendUniqueIds(target = [], ids = []) {
   return [...new Set([...(Array.isArray(target) ? target : []), ...ids.filter(Boolean)])];
 }
 
+const LEGACY_QUEUE_ITEM_KEYS = new Set([
+  "publishToStory",
+  "storyStatus",
+  "storyPublishedAt",
+  "storyPostId",
+  "storyRetryCount",
+  "nextStoryRetryAt",
+  "lastStoryAttemptAt",
+  "storyLastError"
+]);
+
+const LEGACY_SETTINGS_KEYS = new Set([
+  "defaultPublishToStory"
+]);
+
 function markRendererDeletions({ queueItemIds = [], scheduleSlotIds = [], categoryIds = [] } = {}) {
   state.data.__deleteQueueItemIds = appendUniqueIds(state.data.__deleteQueueItemIds, queueItemIds);
   state.data.__deleteScheduleSlotIds = appendUniqueIds(state.data.__deleteScheduleSlotIds, scheduleSlotIds);
   state.data.__deleteCategoryIds = appendUniqueIds(state.data.__deleteCategoryIds, categoryIds);
+}
+
+function omitLegacyKeys(source = {}, keys = new Set()) {
+  return Object.fromEntries(
+    Object.entries(source || {}).filter(([key]) => !keys.has(key))
+  );
+}
+
+function sanitizeStateForSave(data = {}) {
+  return {
+    ...(data || {}),
+    settings: omitLegacyKeys(data?.settings || {}, LEGACY_SETTINGS_KEYS),
+    queueItems: Array.isArray(data?.queueItems)
+      ? data.queueItems.map((item) => omitLegacyKeys(item, LEGACY_QUEUE_ITEM_KEYS))
+      : []
+  };
 }
 
 function readStoredTheme() {
@@ -240,16 +301,11 @@ Object.assign(elements, {
   exportBackupButton: document.querySelector("#export-backup-button"),
   importBackupButton: document.querySelector("#import-backup-button"),
   testConnectionButton: document.querySelector("#test-connection-button"),
-  scheduleScreenButton: document.querySelector("#schedule-screen-button"),
-  metricsScreenButton: document.querySelector("#metrics-screen-button"),
   commentGeneratorToolbarButton: document.querySelector("#comment-generator-toolbar-button"),
-  replyManagerToolbarButton: document.querySelector("#reply-manager-toolbar-button"),
+  postNowToolbarButton: document.querySelector("#post-now-toolbar-button"),
   themeToggleButton: document.querySelector("#theme-toggle-button"),
   openSettingsButton: document.querySelector("#open-settings-button"),
   closeSettingsButton: document.querySelector("#close-settings-button"),
-  storyDefaultToggle: document.querySelector("#story-default-toggle"),
-  storyDefaultSummary: document.querySelector("#story-default-summary"),
-  settingsStoryDefaultToggle: document.querySelector("#settings-story-default-toggle"),
   pageStatusBanner: document.querySelector("#page-status-banner"),
   bannerStatusMessage: document.querySelector("#banner-status-message"),
   schedulerStatusMessage: document.querySelector("#scheduler-status-message"),
@@ -271,12 +327,13 @@ Object.assign(elements, {
   queueTitle: document.querySelector("#queue-title"),
   queueSubmitButton: document.querySelector("#queue-submit-button"),
   queueCancelButton: document.querySelector("#queue-cancel-button"),
+  queuePageRow: document.querySelector("#queue-page-row"),
+  queuePageSelect: document.querySelector("#queue-page-select"),
   activeCategoryBanner: document.querySelector("#active-category-banner"),
   queueType: document.querySelector("#queue-type"),
   queueText: document.querySelector("#queue-text"),
   queueFirstComment: document.querySelector("#queue-first-comment"),
-  queueStoryEnabled: document.querySelector("#queue-story-enabled"),
-  queueStoryNote: document.querySelector("#queue-story-note"),
+  queuePositionRow: document.querySelector("#queue-position-row"),
   queuePosition: document.querySelector("#queue-position"),
   pickMediaButton: document.querySelector("#pick-media-button"),
   openEmojiButton: document.querySelector("#open-emoji-button"),
@@ -301,8 +358,6 @@ Object.assign(elements, {
   postEditorMediaPreview: document.querySelector("#post-editor-media-preview"),
   postEditorGenerateComment: document.querySelector("#post-editor-generate-comment"),
   postEditorFirstComment: document.querySelector("#post-editor-first-comment"),
-  postEditorStoryEnabled: document.querySelector("#post-editor-story-enabled"),
-  postEditorStoryNote: document.querySelector("#post-editor-story-note"),
   postEditorPosition: document.querySelector("#post-editor-position"),
   postEditorPublish: document.querySelector("#post-editor-publish"),
   postEditorDelete: document.querySelector("#post-editor-delete"),
@@ -319,14 +374,6 @@ Object.assign(elements, {
   rangeSubtitle: document.querySelector("#range-subtitle"),
   monthView: document.querySelector("#month-view"),
   weekView: document.querySelector("#week-view"),
-  metricsScreen: document.querySelector("#metrics-screen"),
-  metricsPageSelect: document.querySelector("#metrics-page-select"),
-  metricsRangeSelect: document.querySelector("#metrics-range-select"),
-  metricsRefreshButton: document.querySelector("#metrics-refresh-button"),
-  metricsStatus: document.querySelector("#metrics-status"),
-  metricsSummaryGrid: document.querySelector("#metrics-summary-grid"),
-  metricsDailyTable: document.querySelector("#metrics-daily-table"),
-  metricsPostsTable: document.querySelector("#metrics-posts-table"),
   dayDetailModal: document.querySelector("#day-detail-modal"),
   dayDetailTitle: document.querySelector("#day-detail-title"),
   dayDetailSubtitle: document.querySelector("#day-detail-subtitle"),
@@ -344,6 +391,7 @@ Object.assign(elements, {
 
 const createArchiveUi = window.OmeletteArchiveUI?.createArchiveUi;
 const createArchiveController = window.OmeletteArchiveController?.createArchiveController;
+const createCommentGeneratorController = window.OmeletteCommentGeneratorController?.createCommentGeneratorController;
 const createSettingsController = window.OmeletteSettingsController?.createSettingsController;
 
 if (typeof createArchiveUi !== "function") {
@@ -351,6 +399,9 @@ if (typeof createArchiveUi !== "function") {
 }
 if (typeof createArchiveController !== "function") {
   throw new Error("OmeletteArchiveController.createArchiveController is not available.");
+}
+if (typeof createCommentGeneratorController !== "function") {
+  throw new Error("OmeletteCommentGeneratorController.createCommentGeneratorController is not available.");
 }
 if (typeof createSettingsController !== "function") {
   throw new Error("OmeletteSettingsController.createSettingsController is not available.");
@@ -386,6 +437,53 @@ const settingsController = createSettingsController({
   renderPageStatusBanner,
   state,
   windowObject: window
+});
+
+const commentGeneratorController = createCommentGeneratorController({
+  api: window.schedulerApi.commentGenerator,
+  elements: {
+    addBucketButton: elements.commentGeneratorAddBucket,
+    closeButton: elements.closeCommentGeneratorButton,
+    list: elements.commentGeneratorList,
+    modal: elements.commentGeneratorModal,
+    openSettingsButton: elements.openCommentGeneratorSettings,
+    status: elements.commentGeneratorStatus,
+    toolbarButton: elements.commentGeneratorToolbarButton
+  },
+  escapeHtml,
+  onClose: flushPendingScheduleAutoRefresh,
+  onOpen: closeSettingsModal,
+  requestFrame: (callback) => requestAnimationFrame(callback),
+  state
+});
+
+const calendarView = createCalendarView({
+  bindInteractions: bindSchedulerInteractions,
+  buildProjectedAssignments,
+  calendar: calendarUtils,
+  categoryById,
+  destinationNameForId,
+  elements,
+  escapeHtml,
+  formatRetryTime,
+  projectedQueueItemFor,
+  queueItemById,
+  state,
+  visibleSlotsForDate
+});
+
+const mediaPreviewController = createMediaPreviewController({
+  documentObject: document,
+  elements: {
+    mediaPath: elements.mediaPath,
+    mediaPreview: elements.mediaPreview,
+    postEditorMediaPath: elements.postEditorMediaPath,
+    postEditorMediaPreview: elements.postEditorMediaPreview
+  },
+  escapeHtml,
+  onMoveComposer: reorderComposerMedia,
+  onMoveEditor: reorderEditorMedia,
+  state
 });
 
 function bindThemeToggle() {
@@ -471,19 +569,18 @@ async function bootstrap() {
   const rawState = await window.schedulerApi.loadState();
   state.data = normalizeState(rawState);
   state.data.settings.theme = resolveTheme(rawState?.settings?.theme);
-  state.viewMode = "week";
-  state.data.settings.calendarViewMode = "week";
+  state.viewMode = rawState?.settings?.calendarViewMode === "week" ? "week" : "month";
+  state.data.settings.calendarViewMode = state.viewMode;
   if (syncRollingCategorySlots()) {
     await persist();
   }
   const today = new Date();
   state.selectedDate = toDateKey(today);
-  state.visibleDate = startOfWeek(today);
+  state.visibleDate = state.viewMode === "week" ? startOfWeek(today) : startOfMonth(today);
   if (state.data.categories.length > 0) {
     state.activeCategoryId = orderedCategories()[0]?.id || "";
   }
-  state.metrics.selectedPageId = state.data.settings.defaultPageId || state.data.settings.pages[0]?.id || "";
-  await loadCommentFields();
+  await commentGeneratorController.load();
   await archiveController.refreshInfo();
   bindEvents();
   syncDefaults();
@@ -521,7 +618,7 @@ function normalizeEmojiUsage(emojiUsage) {
 }
 
 function normalizeState(data) {
-  const rawSettings = data?.settings || {};
+  const rawSettings = omitLegacyKeys(data?.settings || {}, LEGACY_SETTINGS_KEYS);
   const normalizedArchive = normalizeArchiveSettings(data?.settings?.archive || {});
   const recentEmojis = normalizeRecentEmojis(rawSettings.recentEmojis);
   const emojiUsage = normalizeEmojiUsage(rawSettings.emojiUsage);
@@ -544,7 +641,6 @@ function normalizeState(data) {
       emojiUsage: {},
       pages: [],
       ...rawSettings,
-      defaultPublishToStory: false,
       archive: normalizedArchive,
       recentEmojis,
       emojiUsage
@@ -584,32 +680,12 @@ function getArchiveSettings() {
   return normalizeArchiveSettings(state.data?.settings?.archive || {});
 }
 
-function getStoryDefaultEnabled() {
-  return false;
-}
-
-function supportsStoryType(type) {
-  return false;
-}
-
-function defaultStoryStatusForItem(item = {}) {
-  return "none";
-}
-
-function nextStoryStateForEditedItem(item = {}, publishToStory) {
-  return {
-    publishToStory: false,
-    storyStatus: "none",
-    storyPublishedAt: "",
-    storyPostId: "",
-    storyRetryCount: 0,
-    nextStoryRetryAt: "",
-    lastStoryAttemptAt: "",
-    storyLastError: ""
-  };
+function isDirectComposerMode() {
+  return state.composerMode === "direct";
 }
 
 function normalizeQueueItem(item = {}) {
+  const rawItem = omitLegacyKeys(item, LEGACY_QUEUE_ITEM_KEYS);
   const type = item?.type || "text";
   const normalizedMedia = normalizeQueueItemMedia({
     type,
@@ -618,9 +694,8 @@ function normalizeQueueItem(item = {}) {
     finalMediaPaths: item?.finalMediaPaths,
     finalMediaPath: item?.finalMediaPath || "",
   });
-  const publishToStory = false;
   return {
-    ...item,
+    ...rawItem,
     id: item?.id || crypto.randomUUID(),
     pageId: item?.pageId || "",
     categoryId: item?.categoryId || "",
@@ -644,14 +719,6 @@ function normalizeQueueItem(item = {}) {
     lastFirstCommentAttemptAt: item?.lastFirstCommentAttemptAt || "",
     firstCommentLastTargets: Array.isArray(item?.firstCommentLastTargets) ? item.firstCommentLastTargets : [],
     firstCommentLastError: item?.firstCommentLastError || "",
-    publishToStory,
-    storyStatus: "none",
-    storyPublishedAt: "",
-    storyPostId: "",
-    storyRetryCount: 0,
-    nextStoryRetryAt: "",
-    lastStoryAttemptAt: "",
-    storyLastError: "",
     errorMessage: item?.errorMessage || "",
     ...normalizedMedia
   };
@@ -694,79 +761,6 @@ function setArchiveModalStatus(message) {
   archiveUi.setModalStatus(message);
 }
 
-function storyOptionNoteForType(type) {
-  return "";
-}
-
-function applyStoryDefaultToComposer() {
-  if (!elements.queueStoryEnabled) {
-    return;
-  }
-  elements.queueStoryEnabled.checked = getStoryDefaultEnabled();
-  syncComposerStoryOption();
-}
-
-function renderStoryDefaultControls() {
-  const enabled = getStoryDefaultEnabled();
-  if (elements.storyDefaultToggle) {
-    elements.storyDefaultToggle.checked = enabled;
-  }
-  if (elements.settingsStoryDefaultToggle) {
-    elements.settingsStoryDefaultToggle.checked = enabled;
-  }
-  if (elements.storyDefaultSummary) {
-    elements.storyDefaultSummary.textContent = enabled
-      ? "New image/video posts start with Story on."
-      : "New image/video posts start with Story off.";
-  }
-}
-
-function syncComposerStoryOption() {
-  if (!elements.queueStoryEnabled) {
-    return;
-  }
-  const enabled = supportsStoryType(elements.queueType?.value || "text");
-  const wasDisabled = elements.queueStoryEnabled.disabled;
-  elements.queueStoryEnabled.disabled = !enabled;
-  if (!enabled) {
-    elements.queueStoryEnabled.checked = false;
-  } else if (wasDisabled && getStoryDefaultEnabled()) {
-    elements.queueStoryEnabled.checked = true;
-  }
-  if (elements.queueStoryNote) {
-    elements.queueStoryNote.textContent = storyOptionNoteForType(elements.queueType?.value || "text");
-  }
-}
-
-function syncEditorStoryOption() {
-  if (!elements.postEditorStoryEnabled) {
-    return;
-  }
-  const enabled = supportsStoryType(elements.postEditorType?.value || "text");
-  elements.postEditorStoryEnabled.disabled = !enabled;
-  if (!enabled) {
-    elements.postEditorStoryEnabled.checked = false;
-  }
-  if (elements.postEditorStoryNote) {
-    elements.postEditorStoryNote.textContent = storyOptionNoteForType(elements.postEditorType?.value || "text");
-  }
-}
-
-async function onToggleStoryDefault(event) {
-  try {
-    const enabled = Boolean(event?.target?.checked);
-    state.data.settings.defaultPublishToStory = enabled;
-    renderStoryDefaultControls();
-    if (!state.editingQueueItemId) {
-      applyStoryDefaultToComposer();
-    }
-    await persist();
-    renderStoryDefaultControls();
-  } catch (error) {
-    setStatusMessage(error?.message || "Could not save the Story default.");
-  }
-}
-
 function bindEvents() {
   on(elements.settingsForm, "submit", settingsController.submitSettings);
   on(elements.exportBackupButton, "click", onExportBackup);
@@ -780,18 +774,9 @@ function bindEvents() {
   on(elements.settingsArchiveChooseDirectory, "click", archiveController.chooseSettingsDirectory);
   bindArchiveControls();
   on(elements.settingsArchiveMode, "change", renderArchiveSettingsState);
-  on(elements.scheduleScreenButton, "click", () => setActiveScreen("schedule"));
-  on(elements.metricsScreenButton, "click", () => setActiveScreen("metrics"));
   bindThemeToggle();
-  on(elements.commentGeneratorToolbarButton, "click", openCommentGeneratorPanel);
-  on(elements.replyManagerToolbarButton, "click", openReplyManager);
-  on(elements.storyDefaultToggle, "change", onToggleStoryDefault);
-  on(elements.settingsStoryDefaultToggle, "change", onToggleStoryDefault);
-  on(elements.openCommentGeneratorSettings, "click", openCommentGeneratorPanel);
-  on(elements.commentGeneratorAddBucket, "click", onAddCommentBucket);
-  on(elements.closeCommentGeneratorButton, "click", closeCommentGeneratorPanel);
-  on(elements.commentGeneratorList, "click", onCommentGeneratorListClick);
-  on(elements.commentGeneratorList, "change", onCommentGeneratorListChange);
+  on(elements.postNowToolbarButton, "click", openDirectPostComposer);
+  commentGeneratorController.bindEvents();
   on(elements.openSettingsButton, "click", openSettingsModal);
   on(elements.closeSettingsButton, "click", closeSettingsModal);
   on(elements.categoryForm, "submit", onCategorySubmit);
@@ -803,11 +788,12 @@ function bindEvents() {
     on(checkbox, "change", syncDailyScheduleToggle);
   });
   on(elements.queueForm, "submit", onQueueSubmit);
-  on(elements.queueType, "change", syncComposerStoryOption);
+  on(elements.queuePageSelect, "change", (event) => {
+    state.directPostPageId = event.target.value || "";
+  });
   on(elements.queueCancelButton, "click", () => closeComposerModal());
   on(elements.closeComposerButton, "click", () => closeComposerModal());
   on(elements.postEditorForm, "submit", onPostEditorSubmit);
-  on(elements.postEditorType, "change", syncEditorStoryOption);
   on(elements.postEditorPublish, "click", onPublishEditedPostNow);
   on(elements.closePostEditor, "click", closePostEditor);
   on(elements.postEditorDelete, "click", onDeleteEditedPost);
@@ -818,17 +804,12 @@ function bindEvents() {
   on(elements.postEditorOpenEmoji, "click", openEmojiModal);
   on(elements.postEditorGenerateComment, "click", onGenerateEditorComment);
   bindCalendarControls();
-  on(elements.metricsRefreshButton, "click", onRefreshMetrics);
-  on(elements.metricsPageSelect, "change", onMetricsPageChange);
-  on(elements.metricsRangeSelect, "change", onMetricsRangeChange);
   on(elements.closeQueueDrawer, "click", closeQueueDrawer);
   on(elements.closeEmojiButton, "click", closeEmojiModal);
   on(elements.emojiSearch, "input", onEmojiSearch);
   on(document, "keydown", onGlobalKeyDown);
 
   bindTextFieldTracking();
-  syncComposerStoryOption();
-  syncEditorStoryOption();
   renderEmojiGrid();
 }
 
@@ -839,14 +820,6 @@ function openSettingsModal() {
   }
   settingsController.loadOnboardingConfig().catch(() => {});
   settingsController.loadOnboardingDiagnostics().catch(() => {});
-}
-
-async function openReplyManager() {
-  try {
-    await window.schedulerApi.openReplyManager();
-  } catch (error) {
-    setStatusMessage(error?.message || "Could not open Reply Manager.");
-  }
 }
 
 function closeSettingsModal() {
@@ -868,23 +841,21 @@ function closeArchiveSettingsModal() {
   archiveUi.closeSettings();
 }
 
-function openCommentGeneratorPanel() {
-  closeSettingsModal();
-  setCommentGeneratorStatus("");
-  elements.commentGeneratorModal?.classList.remove("hidden");
+function openQueueComposer(categoryId) {
+  state.composerMode = "queue";
+  state.activeCategoryId = categoryId || state.activeCategoryId;
+  resetQueueForm();
+  renderFormOptions();
+  renderQueueFormHeader();
+  renderMediaPreview();
+  elements.composerModal?.classList.remove("hidden");
   requestAnimationFrame(() => {
-    const firstInput = elements.commentGeneratorList?.querySelector("[data-comment-bucket-name]");
-    firstInput?.focus();
+    elements.queueText?.focus();
   });
 }
 
-function closeCommentGeneratorPanel() {
-  elements.commentGeneratorModal?.classList.add("hidden");
-  flushPendingScheduleAutoRefresh();
-}
-
-function openQueueComposer(categoryId) {
-  state.activeCategoryId = categoryId || state.activeCategoryId;
+function openDirectPostComposer() {
+  state.composerMode = "direct";
   resetQueueForm();
   renderFormOptions();
   renderQueueFormHeader();
@@ -915,7 +886,7 @@ function closeQueueDrawer() {
 
 function openDayDetailModal(dateKey) {
   state.dayDetailDate = dateKey;
-  renderDayDetailModal();
+  calendarView.renderDayDetail();
   elements.dayDetailModal?.classList.remove("hidden");
 }
 
@@ -943,7 +914,7 @@ function getEscapeCloseHandler() {
     [elements.postEditorModal, closePostEditor],
     [elements.composerModal, closeComposerModal],
     [elements.queueDrawer, closeQueueDrawer],
-    [elements.commentGeneratorModal, closeCommentGeneratorPanel],
+    [elements.commentGeneratorModal, commentGeneratorController.close],
     [elements.settingsModal, closeSettingsModal],
     [elements.archiveSettingsModal, closeArchiveSettingsModal],
     [elements.dayDetailModal, closeDayDetailModal]
@@ -1136,18 +1107,6 @@ async function trackEmojiUsage(emoji) {
   await persist();
 }
 
-async function setActiveScreen(screen) {
-  state.activeScreen = screen;
-  render();
-  if (screen === "schedule") {
-    await refreshScheduleScreenState("screen-change");
-    return;
-  }
-  if (screen === "metrics" && state.metrics.selectedPageId && !state.metrics.summary && !state.metrics.loading) {
-    await loadMetrics();
-  }
-}
-
 function openPostEditor(queueItemId) {
   const item = state.data.queueItems.find((entry) => entry.id === queueItemId);
   if (!item) {
@@ -1158,13 +1117,14 @@ function openPostEditor(queueItemId) {
   const category = categoryById(item.categoryId);
   state.editingPostId = item.id;
   state.activeCategoryId = item.categoryId;
-  state.editorMediaPaths = Array.isArray(item.mediaPaths) && item.mediaPaths.length
-    ? item.mediaPaths.slice()
-    : item.mediaPath
-      ? [item.mediaPath]
-      : [];
-  state.editorMediaPath = state.editorMediaPaths[0] || item.mediaPath || "";
-  state.editorMediaPath = item.finalMediaPath || item.mediaPath || state.editorMediaPaths[0] || "";
+  state.editorMediaPaths = normalizeMediaPathList(
+    item.finalMediaPaths?.length
+      ? item.finalMediaPaths
+      : item.mediaPaths?.length
+        ? item.mediaPaths
+        : [item.finalMediaPath || item.mediaPath]
+  );
+  state.editorMediaPath = state.editorMediaPaths[0] || item.finalMediaPath || item.mediaPath || "";
   elements.postEditorTitle.textContent = "Edit Post";
   elements.postEditorCategoryBanner.textContent = category
     ? `${category.name} | ${destinationNameForId(category.pageId)}`
@@ -1172,12 +1132,10 @@ function openPostEditor(queueItemId) {
   elements.postEditorType.value = item.type;
   elements.postEditorText.value = item.text || "";
   elements.postEditorFirstComment.value = item.firstComment || "";
-  elements.postEditorStoryEnabled.checked = Boolean(item.publishToStory);
   elements.postEditorType.disabled = false;
   elements.postEditorFirstComment.disabled = false;
   elements.postEditorGenerateComment.disabled = false;
   elements.postEditorPosition.value = "keep";
-  syncEditorStoryOption();
   renderEditorMediaPreview();
   elements.postEditorModal.classList.remove("hidden");
 }
@@ -1189,10 +1147,6 @@ function closePostEditor() {
   state.editingPostId = "";
   state.editorMediaPaths = [];
   state.editorMediaPath = "";
-  if (elements.postEditorStoryEnabled) {
-    elements.postEditorStoryEnabled.checked = false;
-  }
-  syncEditorStoryOption();
   flushPendingScheduleAutoRefresh();
 }
 
@@ -1200,11 +1154,10 @@ function syncDefaults() {
   elements.slotRecurringTime.value = "07:30";
   elements.queueType.value = "text";
   elements.queuePosition.value = "bottom";
-  applyStoryDefaultToComposer();
 }
 
 async function persist() {
-  state.data = normalizeState(await window.schedulerApi.saveState(state.data));
+  state.data = normalizeState(await window.schedulerApi.saveState(sanitizeStateForSave(state.data)));
   state.data.settings.theme = resolveTheme(state.data.settings.theme);
 }
 
@@ -1250,29 +1203,12 @@ async function onImportBackup() {
     }
     closePostEditor();
     closeQueueDrawer();
-    await loadCommentFields();
+    await commentGeneratorController.load();
     render();
     elements.connectionStatus.textContent = `Backup imported from ${result.path}`;
   } catch (error) {
     elements.connectionStatus.textContent = error.message || "Backup import failed.";
   }
-}
-
-async function onRefreshMetrics() {
-  await loadMetrics();
-}
-
-function onMetricsPageChange() {
-  state.metrics.selectedPageId = elements.metricsPageSelect.value;
-  state.metrics.summary = null;
-  state.metrics.daily = [];
-  state.metrics.posts = [];
-  state.metrics.error = "";
-  renderMetrics();
-}
-
-function onMetricsRangeChange() {
-  state.metrics.rangeDays = Number(elements.metricsRangeSelect.value) || 28;
 }
 
 async function onCategorySubmit(event) {
@@ -1364,37 +1300,6 @@ async function deleteCategory(categoryId) {
   }
   await persist();
   render();
-}
-
-async function loadMetrics() {
-  if (!state.metrics.selectedPageId) {
-    state.metrics.error = "Add and connect a Page first.";
-    renderMetrics();
-    return;
-  }
-
-  state.metrics.loading = true;
-  state.metrics.error = "";
-  renderMetrics();
-
-  try {
-    const payload = await window.schedulerApi.fetchMetricsOverview({
-      pageId: state.metrics.selectedPageId,
-      days: state.metrics.rangeDays,
-      postLimit: 12
-    });
-    state.metrics.summary = payload.summary || null;
-    state.metrics.daily = Array.isArray(payload.daily) ? payload.daily : [];
-    state.metrics.posts = Array.isArray(payload.posts) ? payload.posts : [];
-  } catch (error) {
-    state.metrics.error = error.message || "Metrics could not be loaded.";
-    state.metrics.summary = null;
-    state.metrics.daily = [];
-    state.metrics.posts = [];
-  } finally {
-    state.metrics.loading = false;
-    renderMetrics();
-  }
 }
 
 function openCategoryModal(categoryId = "") {
@@ -1494,7 +1399,7 @@ async function onGenerateEditorComment() {
 
 async function archiveDraftMediaForSubmit() {
   const sourcePaths = normalizeMediaPathList(
-    state.draftMediaPaths.length ? state.draftMediaPaths : [state.draftMediaPath || state.draftMediaPath]
+    state.draftMediaPaths.length ? state.draftMediaPaths : [state.draftMediaPath]
   );
   if (!sourcePaths.length) {
     return [];
@@ -1511,12 +1416,56 @@ async function archiveDraftMediaForSubmit() {
   const archivedPaths = normalizeMediaPathList(result.paths?.length ? result.paths : [result.path]);
   state.draftMediaPaths = archivedPaths.length ? archivedPaths : sourcePaths;
   state.draftMediaPath = state.draftMediaPaths[0] || "";
-  state.draftMediaPath = state.draftMediaPaths[0] || "";
   return state.draftMediaPaths;
+}
+
+async function publishDirectPostFromComposer() {
+  const pageId = elements.queuePageSelect.value || state.directPostPageId || state.data.settings.defaultPageId || "";
+  const text = elements.queueText.value.trim();
+  const type = elements.queueType.value;
+  if (!pageId || !text) {
+    setStatusMessage(!pageId ? "Choose a Page before posting." : "Post text is required before posting.");
+    return;
+  }
+
+  try {
+    const archivedMediaPaths = await archiveDraftMediaForSubmit();
+    const normalizedMedia = normalizeQueueItemMedia({
+      type,
+      mediaPaths: archivedMediaPaths,
+      mediaPath: archivedMediaPaths[0] || state.draftMediaPath || "",
+      finalMediaPaths: archivedMediaPaths,
+      finalMediaPath: archivedMediaPaths[0] || state.draftMediaPath || "",
+    });
+
+    await window.schedulerApi.publishDirectPost({
+      pageId,
+      type: normalizedMedia.type,
+      text,
+      mediaPaths: normalizedMedia.mediaPaths,
+      mediaPath: normalizedMedia.mediaPath,
+      finalMediaPaths: normalizedMedia.finalMediaPaths,
+      finalMediaPath: normalizedMedia.finalMediaPath,
+      firstComment: elements.queueFirstComment.value.trim()
+    });
+
+    state.data = normalizeState(await window.schedulerApi.loadState());
+    resetQueueForm();
+    closeComposerModal({ reset: false });
+    render();
+    setStatusMessage("Post published.");
+  } catch (error) {
+    console.error("Direct publish failed", error);
+    setStatusMessage(error?.message || "Could not publish the post.");
+  }
 }
 
 async function onQueueSubmit(event) {
   event.preventDefault();
+  if (isDirectComposerMode()) {
+    await publishDirectPostFromComposer();
+    return;
+  }
   const activeCategory = state.data.categories.find((category) => category.id === state.activeCategoryId);
   const pageId = activeCategory?.pageId || "";
   const categoryId = activeCategory?.id || "";
@@ -1533,16 +1482,10 @@ async function onQueueSubmit(event) {
     const normalizedMedia = normalizeQueueItemMedia({
       type,
       mediaPaths: archivedMediaPaths,
-      mediaPath: archivedMediaPaths[0] || state.draftMediaPath || state.draftMediaPath,
-      finalMediaPaths: state.draftMediaPath ? [state.draftMediaPath] : archivedMediaPaths,
-      finalMediaPath: state.draftMediaPath || archivedMediaPaths[0] || state.draftMediaPath,
+      mediaPath: archivedMediaPaths[0] || state.draftMediaPath || "",
+      finalMediaPaths: archivedMediaPaths,
+      finalMediaPath: archivedMediaPaths[0] || state.draftMediaPath || "",
     });
-    const publishToStory = Boolean(elements.queueStoryEnabled?.checked) && supportsStoryType(normalizedMedia.type);
-    if (elements.queueStoryEnabled?.checked && !publishToStory) {
-      setStatusMessage("Story publishing is only available for image or video posts.");
-      return;
-    }
-    const storyState = nextStoryStateForEditedItem(existing || { status: existing?.status || "queued" }, publishToStory);
     const payload = {
       id: existing?.id || crypto.randomUUID(),
       pageId,
@@ -1571,14 +1514,6 @@ async function onQueueSubmit(event) {
       lastFirstCommentAttemptAt: existing?.lastFirstCommentAttemptAt || "",
       firstCommentLastTargets: existing?.firstCommentLastTargets || [],
       firstCommentLastError: existing?.firstCommentLastError || "",
-      publishToStory: storyState.publishToStory,
-      storyStatus: storyState.storyStatus,
-      storyPublishedAt: storyState.storyPublishedAt,
-      storyPostId: storyState.storyPostId,
-      storyRetryCount: storyState.storyRetryCount,
-      nextStoryRetryAt: storyState.nextStoryRetryAt,
-      lastStoryAttemptAt: storyState.lastStoryAttemptAt,
-      storyLastError: storyState.storyLastError,
       errorMessage: "",
       order: existing?.order ?? nextQueueOrder()
     };
@@ -1675,16 +1610,10 @@ async function onPostEditorSubmit(event) {
   const normalizedMedia = normalizeQueueItemMedia({
     type: elements.postEditorType.value,
     mediaPaths: state.editorMediaPaths,
-    mediaPath: state.editorMediaPath || state.editorMediaPath,
-    finalMediaPaths: state.editorMediaPath ? [state.editorMediaPath] : state.editorMediaPaths,
-    finalMediaPath: state.editorMediaPath || state.editorMediaPath,
+    mediaPath: state.editorMediaPaths[0] || state.editorMediaPath || "",
+    finalMediaPaths: state.editorMediaPaths,
+    finalMediaPath: state.editorMediaPaths[0] || state.editorMediaPath || "",
   });
-  const publishToStory = Boolean(elements.postEditorStoryEnabled?.checked) && supportsStoryType(normalizedMedia.type);
-  if (elements.postEditorStoryEnabled?.checked && !publishToStory) {
-    setStatusMessage("Story publishing is only available for image or video posts.");
-    return;
-  }
-  const storyState = nextStoryStateForEditedItem(item, publishToStory);
   item.type = normalizedMedia.type;
   item.text = elements.postEditorText.value.trim();
   item.firstComment = elements.postEditorFirstComment.value.trim();
@@ -1692,14 +1621,6 @@ async function onPostEditorSubmit(event) {
   item.mediaPath = normalizedMedia.mediaPath;
   item.finalMediaPaths = normalizedMedia.finalMediaPaths;
   item.finalMediaPath = normalizedMedia.finalMediaPath;
-  item.publishToStory = storyState.publishToStory;
-  item.storyStatus = storyState.storyStatus;
-  item.storyPublishedAt = storyState.storyPublishedAt;
-  item.storyPostId = storyState.storyPostId;
-  item.storyRetryCount = storyState.storyRetryCount;
-  item.nextStoryRetryAt = storyState.nextStoryRetryAt;
-  item.lastStoryAttemptAt = storyState.lastStoryAttemptAt;
-  item.storyLastError = storyState.storyLastError;
   item.firstCommentStatus = item.firstComment ? "pending" : "none";
   item.firstCommentRetryCount = 0;
   item.nextFirstCommentRetryAt = "";
@@ -1823,25 +1744,14 @@ function render() {
   renderArchivePanel();
   renderPageStatusBanner();
   renderSchedulerHealth();
-  renderScreenState();
   renderCategories();
   renderFormOptions();
   renderQueueFormHeader();
   renderQueueList();
   renderScheduler();
-  renderMetrics();
   renderMediaPreview();
   renderEditorMediaPreview();
   flushPendingScheduleAutoRefresh();
-}
-
-function renderScreenState() {
-  const showingMetrics = state.activeScreen === "metrics";
-  elements.scheduleScreenButton?.classList.toggle("is-active", !showingMetrics);
-  elements.metricsScreenButton?.classList.toggle("is-active", showingMetrics);
-  document.querySelector(".sidebar")?.classList.toggle("hidden", showingMetrics);
-  document.querySelector(".workspace")?.classList.toggle("hidden", showingMetrics);
-  elements.metricsScreen?.classList.toggle("hidden", !showingMetrics);
 }
 
 function renderSchedulerHealth() {
@@ -1872,144 +1782,6 @@ function renderSchedulerHealth() {
   elements.schedulerStatusMessage.textContent = "Scheduler health looks clear.";
 }
 
-function renderMetrics() {
-  if (state.activeScreen !== "metrics") {
-    return;
-  }
-
-  if (state.metrics.loading) {
-    elements.metricsStatus.textContent = "Loading metrics...";
-  } else if (state.metrics.error) {
-    elements.metricsStatus.textContent = state.metrics.error;
-  } else if (state.metrics.summary) {
-    elements.metricsStatus.textContent = `Showing ${state.metrics.rangeDays} days for ${state.metrics.summary.pageName}.`;
-  } else {
-    elements.metricsStatus.textContent = "Select a Page and refresh metrics.";
-  }
-
-  renderMetricsSummary();
-  renderMetricsDailyTable();
-  renderMetricsPostsTable();
-}
-
-function renderMetricsSummary() {
-  elements.metricsSummaryGrid.innerHTML = "";
-  const summary = state.metrics.summary;
-  if (!summary) {
-    return;
-  }
-
-  const cards = [
-    {
-      label: "Followers",
-      value: summary.followersCount ?? summary.fanCount,
-      sublabel: "Current Page followers"
-    },
-    {
-      label: `Impressions (${state.metrics.rangeDays}d)`,
-      value: summary.totals?.page_impressions,
-      sublabel: `Today: ${formatMetricValue(summary.latest?.page_impressions)}`
-    },
-    {
-      label: `Reach (${state.metrics.rangeDays}d)`,
-      value: summary.totals?.page_impressions_unique,
-      sublabel: `Today: ${formatMetricValue(summary.latest?.page_impressions_unique)}`
-    },
-    {
-      label: `Engagement (${state.metrics.rangeDays}d)`,
-      value: summary.totals?.page_post_engagements,
-      sublabel: `Today: ${formatMetricValue(summary.latest?.page_post_engagements)}`
-    }
-  ];
-
-  cards.forEach((card) => {
-    const node = document.createElement("article");
-    node.className = "metric-card";
-    node.innerHTML = `
-      <span class="muted">${escapeHtml(card.label)}</span>
-      <strong>${escapeHtml(formatMetricValue(card.value))}</strong>
-      ${card.sublabel ? `<span class="muted">${escapeHtml(card.sublabel)}</span>` : ""}
-    `;
-    elements.metricsSummaryGrid.appendChild(node);
-  });
-}
-
-function renderMetricsDailyTable() {
-  const rows = [...(state.metrics.daily || [])].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  if (rows.length === 0) {
-    elements.metricsDailyTable.innerHTML = `<div class="card"><div class="muted">No daily metrics loaded yet.</div></div>`;
-    return;
-  }
-
-  elements.metricsDailyTable.innerHTML = `
-    <table class="metrics-table">
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Impressions</th>
-          <th>Reach</th>
-          <th>Engagement</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rows.map((row) => `
-          <tr>
-            <td>${escapeHtml(formatMetricsDate(row.date))}</td>
-            <td>${escapeHtml(formatMetricValue(row.page_impressions))}</td>
-            <td>${escapeHtml(formatMetricValue(row.page_impressions_unique))}</td>
-            <td>${escapeHtml(formatMetricValue(row.page_post_engagements))}</td>
-          </tr>
-        `).join("")}
-      </tbody>
-    </table>
-  `;
-}
-
-function renderMetricsPostsTable() {
-  const posts = state.metrics.posts || [];
-  if (posts.length === 0) {
-    elements.metricsPostsTable.innerHTML = `<div class="card"><div class="muted">No recent post metrics loaded yet.</div></div>`;
-    return;
-  }
-
-  elements.metricsPostsTable.innerHTML = `
-    <table class="metrics-table">
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Post</th>
-          <th>Reactions</th>
-          <th>Comments</th>
-          <th>Shares</th>
-          <th>Impressions</th>
-          <th>Reach</th>
-          <th>Engaged</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${posts.map((post) => {
-          const permalinkUrl = safeExternalUrl(post.permalinkUrl);
-          return `
-          <tr>
-            <td>${escapeHtml(formatMetricsDate(post.createdTime))}</td>
-            <td class="post-preview-cell">
-              <div class="post-preview-title">${escapeHtml(post.messagePreview || "Untitled post")}</div>
-              ${permalinkUrl ? `<div><a href="${escapeHtml(permalinkUrl)}" target="_blank" rel="noreferrer">Open post</a></div>` : ""}
-            </td>
-            <td>${escapeHtml(formatMetricValue(post.reactions))}</td>
-            <td>${escapeHtml(formatMetricValue(post.comments))}</td>
-            <td>${escapeHtml(formatMetricValue(post.shares))}</td>
-            <td>${escapeHtml(formatMetricValue(post.insights?.post_impressions))}</td>
-            <td>${escapeHtml(formatMetricValue(post.insights?.post_impressions_unique))}</td>
-            <td>${escapeHtml(formatMetricValue(post.insights?.post_engaged_users))}</td>
-          </tr>
-        `;
-        }).join("")}
-      </tbody>
-    </table>
-  `;
-}
-
 function renderSettings() {
   if (elements.settingsToken) {
     elements.settingsToken.value = "";
@@ -2023,200 +1795,13 @@ function renderSettings() {
   if (elements.settingsRedirectUri) {
     elements.settingsRedirectUri.value = state.data.settings.redirectUri || "";
   }
-  renderStoryDefaultControls();
   renderArchiveSettingsState();
   settingsController.renderOnboardingWizard();
-  setSelectOptions(elements.metricsPageSelect, state.data.settings.pages, state.metrics.selectedPageId || state.data.settings.defaultPageId, "Add a Page first");
-  state.metrics.selectedPageId = elements.metricsPageSelect.value || "";
-  elements.metricsRangeSelect.value = String(state.metrics.rangeDays || 28);
-  renderCommentFields();
+  commentGeneratorController.render();
 }
 
 function renderArchivePanel() {
   archiveUi.renderPanel();
-}
-
-async function loadCommentFields() {
-  try {
-    const fields = await window.schedulerApi.commentGenerator.getFields();
-    state.commentFields = Array.isArray(fields) ? fields : [];
-  } catch {
-    state.commentFields = [];
-  }
-  renderCommentFields();
-}
-
-function renderCommentFields() {
-  if (!elements.commentGeneratorList) {
-    return;
-  }
-  if (!state.commentFields.length) {
-    elements.commentGeneratorList.innerHTML = `<div class="card"><div class="muted">No buckets yet. Add Bucket to start building your comment generator.</div></div>`;
-    return;
-  }
-  elements.commentGeneratorList.innerHTML = state.commentFields.map((field, index, fields) => renderCommentBucketCard(field, index, fields.length)).join("");
-}
-
-function renderCommentBucketCard(field, index, totalCount) {
-  const includeProbability = Math.max(0, Math.min(100, Number(field?.includeProbability) || 0));
-  const entries = Array.isArray(field?.entries) ? field.entries : [];
-  return `
-    <article class="comment-bucket-card" data-comment-bucket-id="${Number(field.id) || 0}">
-      <div class="comment-bucket-grid">
-        <label class="comment-bucket-name-field">
-          <input type="text" value="${escapeHtml(field.name || "")}" data-comment-bucket-name="${Number(field.id) || 0}" />
-        </label>
-        <div class="comment-bucket-controls">
-          <button class="button button-secondary" type="button" data-comment-action="move-bucket-up" data-bucket-id="${Number(field.id) || 0}" ${index === 0 ? "disabled" : ""}>Up</button>
-          <button class="button button-secondary" type="button" data-comment-action="move-bucket-down" data-bucket-id="${Number(field.id) || 0}" ${index === totalCount - 1 ? "disabled" : ""}>Down</button>
-          <button class="button button-secondary ${field.alwaysInclude ? "is-enabled" : "is-danger"}" type="button" data-comment-action="toggle-always" data-bucket-id="${Number(field.id) || 0}">
-            Always On
-          </button>
-          <input class="comment-probability-input" type="number" min="0" max="100" step="1" value="${includeProbability}" data-comment-bucket-probability="${Number(field.id) || 0}" />
-          <span class="muted">% of time added to comment</span>
-          <button class="button button-secondary" type="button" data-comment-action="remove-bucket" data-bucket-id="${Number(field.id) || 0}">Delete Bucket</button>
-        </div>
-      </div>
-      <div class="comment-entry-list">
-        ${entries.length ? entries.map((entry) => renderCommentEntryCard(field.id, entry)).join("") : `<div class="muted">No entries yet. Add one below.</div>`}
-      </div>
-      <div class="row compact-row">
-        <button class="button button-secondary" type="button" data-comment-action="add-entry" data-bucket-id="${Number(field.id) || 0}">Add Entry</button>
-      </div>
-    </article>
-  `;
-}
-
-function renderCommentEntryCard(bucketId, entry) {
-  return `
-    <article class="comment-entry-card" data-comment-entry-id="${Number(entry.id) || 0}">
-      <div class="row compact-row">
-        <strong>${escapeHtml(entry.label || "Entry")}</strong>
-        <button class="button button-secondary" type="button" data-comment-action="remove-entry" data-bucket-id="${Number(bucketId) || 0}" data-entry-id="${Number(entry.id) || 0}">Remove Entry</button>
-      </div>
-      <textarea rows="4" placeholder="Your text here" data-comment-entry-text="${Number(bucketId) || 0}:${Number(entry.id) || 0}">${escapeHtml(entry.text || "")}</textarea>
-    </article>
-  `;
-}
-
-function setCommentGeneratorStatus(message) {
-  if (elements.commentGeneratorStatus) {
-    elements.commentGeneratorStatus.textContent = String(message || "").trim() || "Buckets save automatically as you edit them.";
-  }
-}
-
-async function onAddCommentBucket() {
-  try {
-    const created = await window.schedulerApi.commentGenerator.addField("", []);
-    await loadCommentFields();
-    setCommentGeneratorStatus("Bucket added.");
-    requestAnimationFrame(() => {
-      const input = elements.commentGeneratorList?.querySelector(`[data-comment-bucket-name="${Number(created?.id) || 0}"]`);
-      input?.focus();
-      input?.select();
-    });
-  } catch (error) {
-    console.error(error);
-    setCommentGeneratorStatus(error?.message || "Unable to add comment bucket.");
-  }
-}
-
-function parseCommentEntryKey(value) {
-  const [bucketIdRaw, entryIdRaw] = String(value || "").split(":");
-  return {
-    bucketId: Number(bucketIdRaw),
-    entryId: Number(entryIdRaw)
-  };
-}
-
-async function onCommentGeneratorListClick(event) {
-  if (!(event.target instanceof Element)) {
-    return;
-  }
-  const button = event.target.closest("[data-comment-action]");
-  if (!button) {
-    return;
-  }
-  const action = button.dataset.commentAction;
-  const bucketId = Number(button.dataset.bucketId);
-  const entryId = Number(button.dataset.entryId);
-  try {
-    if (action === "toggle-always" && bucketId) {
-      const bucket = state.commentFields.find((entry) => Number(entry.id) === bucketId);
-      const nextAlwaysInclude = !bucket?.alwaysInclude;
-      await window.schedulerApi.commentGenerator.updateField(bucketId, {
-        alwaysInclude: nextAlwaysInclude,
-        includeProbability: nextAlwaysInclude ? 100 : 100
-      });
-      await loadCommentFields();
-      setCommentGeneratorStatus(nextAlwaysInclude ? "Bucket set to always on." : "Bucket no longer forced on.");
-      return;
-    }
-    if (action === "add-entry" && bucketId) {
-      const created = await window.schedulerApi.commentGenerator.addEntry(bucketId, {});
-      await loadCommentFields();
-      setCommentGeneratorStatus("Entry added.");
-      requestAnimationFrame(() => {
-        const input = elements.commentGeneratorList?.querySelector(`[data-comment-entry-label="${bucketId}:${Number(created?.id) || 0}"]`);
-        input?.focus();
-        input?.select();
-      });
-      return;
-    }
-    if (action === "remove-bucket" && bucketId) {
-      await window.schedulerApi.commentGenerator.removeField(bucketId);
-      await loadCommentFields();
-      setCommentGeneratorStatus("Bucket removed.");
-      return;
-    }
-    if ((action === "move-bucket-up" || action === "move-bucket-down") && bucketId) {
-      await window.schedulerApi.commentGenerator.moveField(bucketId, action === "move-bucket-up" ? -1 : 1);
-      await loadCommentFields();
-      setCommentGeneratorStatus("Bucket order updated.");
-      return;
-    }
-    if (action === "remove-entry" && bucketId && entryId) {
-      await window.schedulerApi.commentGenerator.removeEntry(bucketId, entryId);
-      await loadCommentFields();
-      setCommentGeneratorStatus("Entry removed.");
-    }
-  } catch (error) {
-    console.error(error);
-    setCommentGeneratorStatus(error?.message || "Comment Generator change failed.");
-  }
-}
-
-async function onCommentGeneratorListChange(event) {
-  const target = event.target;
-  if (!(target instanceof HTMLElement)) {
-    return;
-  }
-  try {
-    if (target.matches("[data-comment-bucket-name]")) {
-      const bucketId = Number(target.dataset.commentBucketName);
-      await window.schedulerApi.commentGenerator.updateField(bucketId, { name: target.value });
-      await loadCommentFields();
-      setCommentGeneratorStatus("Bucket name saved.");
-      return;
-    }
-    if (target.matches("[data-comment-bucket-probability]")) {
-      const bucketId = Number(target.dataset.commentBucketProbability);
-      const includeProbability = Math.max(0, Math.min(100, Number(target.value) || 0));
-      await window.schedulerApi.commentGenerator.updateField(bucketId, { includeProbability });
-      await loadCommentFields();
-      setCommentGeneratorStatus(`Bucket include chance set to ${includeProbability}%.`);
-      return;
-    }
-    if (target.matches("[data-comment-entry-text]")) {
-      const { bucketId, entryId } = parseCommentEntryKey(target.dataset.commentEntryText);
-      await window.schedulerApi.commentGenerator.updateEntry(bucketId, entryId, { text: target.value });
-      await loadCommentFields();
-      setCommentGeneratorStatus("Entry text saved.");
-    }
-  } catch (error) {
-    console.error(error);
-    setCommentGeneratorStatus(error?.message || "Comment Generator change failed.");
-  }
 }
 
 function applyTheme(themeOverride) {
@@ -2252,7 +1837,7 @@ function renderPageStatusBanner() {
     const isLocalOnly = (status?.message || "").includes("Local-only mode");
     const statusTone = status?.ok
       ? (isLocalOnly ? "is-neutral" : "is-green")
-      : status
+      : status?.reconnectRequired
         ? "is-red"
         : "is-neutral";
     const badge = document.createElement("span");
@@ -2328,10 +1913,6 @@ function restoreScheduleViewSnapshot(snapshot = {}) {
 }
 
 async function refreshScheduleScreenState(reason = "timer") {
-  if (state.activeScreen !== "schedule") {
-    pendingScheduleAutoRefresh = true;
-    return;
-  }
   if (isScheduleAutoRefreshBlocked()) {
     pendingScheduleAutoRefresh = true;
     return;
@@ -2353,7 +1934,7 @@ async function refreshScheduleScreenState(reason = "timer") {
 }
 
 function flushPendingScheduleAutoRefresh() {
-  if (!pendingScheduleAutoRefresh || state.activeScreen !== "schedule" || isScheduleAutoRefreshBlocked()) {
+  if (!pendingScheduleAutoRefresh || isScheduleAutoRefreshBlocked()) {
     return;
   }
   pendingScheduleAutoRefresh = false;
@@ -2433,26 +2014,45 @@ function renderCategories() {
 }
 
 function renderFormOptions() {
+  const directMode = isDirectComposerMode();
+  const pages = availableDestinations();
   setSelectOptions(elements.categoryPage, availableDestinations(), state.data.settings.defaultPageId, "Add a destination first");
+  setSelectOptions(elements.queuePageSelect, pages, state.directPostPageId || state.data.settings.defaultPageId, "Add a Page first");
+  state.directPostPageId = elements.queuePageSelect?.value || "";
   if (!state.activeCategoryId && state.data.categories.length > 0) {
     state.activeCategoryId = orderedCategories()[0]?.id || "";
   }
   const activeCategory = state.data.categories.find((category) => category.id === state.activeCategoryId);
-  elements.activeCategoryBanner.textContent = activeCategory
-    ? `${activeCategory.name} | ${destinationNameForId(activeCategory.pageId)}`
-    : "Select a category to start adding posts.";
-  elements.queueSubmitButton.disabled = !activeCategory;
+  if (elements.queuePageRow) {
+    elements.queuePageRow.classList.toggle("hidden", !directMode);
+  }
+  if (elements.activeCategoryBanner) {
+    elements.activeCategoryBanner.classList.toggle("hidden", directMode);
+    elements.activeCategoryBanner.textContent = activeCategory
+      ? `${activeCategory.name} | ${destinationNameForId(activeCategory.pageId)}`
+      : "Select a category to start adding posts.";
+  }
+  if (elements.queuePositionRow) {
+    elements.queuePositionRow.classList.toggle("hidden", directMode);
+  }
+  elements.queueSubmitButton.disabled = directMode ? !pages.length : !activeCategory;
   elements.queueFirstComment.disabled = false;
   elements.generateCommentButton.disabled = false;
 }
 
 function renderQueueFormHeader() {
+  const directMode = isDirectComposerMode();
   const editing = Boolean(state.editingQueueItemId);
   const activeCategory = state.data.categories.find((category) => category.id === state.activeCategoryId);
-  elements.queueTitle.textContent = editing
-    ? `Edit Post${activeCategory ? `: ${activeCategory.name}` : ""}`
-    : `New Post${activeCategory ? `: ${activeCategory.name}` : ""}`;
-  elements.queueSubmitButton.textContent = editing ? "Save changes" : "Add to queue";
+  if (directMode) {
+    elements.queueTitle.textContent = "Post Now";
+    elements.queueSubmitButton.textContent = "Publish now";
+  } else {
+    elements.queueTitle.textContent = editing
+      ? `Edit Post${activeCategory ? `: ${activeCategory.name}` : ""}`
+      : `New Post${activeCategory ? `: ${activeCategory.name}` : ""}`;
+    elements.queueSubmitButton.textContent = editing ? "Save changes" : "Add to queue";
+  }
   elements.queueCancelButton.classList.remove("hidden");
 }
 
@@ -2523,131 +2123,14 @@ function renderScheduler() {
   elements.monthViewButton.classList.toggle("is-active", state.viewMode === "month");
   elements.weekViewButton.classList.toggle("is-active", state.viewMode === "week");
   if (state.viewMode === "month") {
-    renderMonthView();
+    calendarView.renderMonth();
   } else {
-    renderWeekView();
+    calendarView.renderWeek();
   }
-}
-
-function renderMonthView() {
-  const monthStart = startOfMonth(state.visibleDate);
-  const todayKey = toDateKey(new Date());
-  const projectedAssignments = buildProjectedAssignments();
-  elements.rangeTitle.textContent = monthStart.toLocaleDateString(undefined, { month: "long", year: "numeric" });
-  if (elements.rangeSubtitle) {
-    elements.rangeSubtitle.textContent = "Month spread";
-  }
-  const labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label) => `<div class="calendar-label">${label}</div>`).join("");
-  const cells = buildMonthDates(monthStart)
-    .map((date) => {
-      const dateKey = toDateKey(date);
-      const slots = visibleSlotsForDate(dateKey);
-      return `
-        <div class="calendar-day ${date.getMonth() !== monthStart.getMonth() ? "is-muted" : ""} ${dateKey === state.selectedDate ? "is-selected" : ""} ${dateKey === todayKey ? "is-today" : ""}" data-date="${dateKey}">
-          <header>
-            <strong>${date.getDate()}</strong>
-            <span class="muted">${slots.length || ""}</span>
-          </header>
-          <div class="chip-row">${slots.slice(0, 4).map((slot) => renderSlotSnippet(slot, projectedAssignments)).join("")}</div>
-        </div>
-      `;
-    })
-    .join("");
-  elements.monthView.innerHTML = `
-    <div class="calendar-shell">
-      <div class="calendar-meta muted">Month view${state.data.scheduleSlots.length ? ` | ${state.data.scheduleSlots.length} scheduled slot${state.data.scheduleSlots.length === 1 ? "" : "s"}` : " | No scheduled slots yet"}</div>
-      <div class="month-grid">${labels}${cells}</div>
-    </div>
-  `;
-  bindSchedulerInteractions(elements.monthView, "month");
-}
-
-function renderWeekView() {
-  const weekStart = startOfWeek(state.visibleDate);
-  const weekEnd = addDays(weekStart, 6);
-  const todayKey = toDateKey(new Date());
-  const projectedAssignments = buildProjectedAssignments();
-  elements.rangeTitle.textContent = `${formatShortDate(weekStart)} - ${formatShortDate(weekEnd)}`;
-  if (elements.rangeSubtitle) {
-    elements.rangeSubtitle.textContent = "Week spread";
-  }
-  const days = Array.from({ length: 7 }, (_, index) => addDays(weekStart, index));
-  const hours = Array.from({ length: 24 }, (_, index) => index);
-  const header = [`<div class="week-head"></div>`, ...days.map((day) => `<button class="week-head ${toDateKey(day) === state.selectedDate ? "is-selected" : ""} ${toDateKey(day) === todayKey ? "is-today" : ""}" data-date="${toDateKey(day)}">${day.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</button>`)].join("");
-  const rows = hours.map((hour) => {
-    const label = `<div class="week-hour">${String(hour).padStart(2, "0")}:00</div>`;
-    const cells = days.map((day) => {
-      const dateKey = toDateKey(day);
-      const slots = visibleSlotsForDate(dateKey).filter((slot) => new Date(slot.scheduledAt).getHours() === hour);
-      return `<div class="week-cell ${dateKey === todayKey ? "is-today" : ""}" data-date="${dateKey}" data-hour="${hour}">${slots.map((slot) => renderSlotSnippet(slot, projectedAssignments)).join("")}</div>`;
-    }).join("");
-    return label + cells;
-  }).join("");
-  elements.weekView.innerHTML = `
-    <div class="calendar-shell">
-      <div class="calendar-meta muted">Week view${state.data.scheduleSlots.length ? ` | ${state.data.scheduleSlots.length} scheduled slot${state.data.scheduleSlots.length === 1 ? "" : "s"}` : " | No scheduled slots yet"}</div>
-      <div class="week-grid">${header}${rows}</div>
-    </div>
-  `;
-  bindSchedulerInteractions(elements.weekView, "week");
-}
-
-function renderDayDetailModal() {
-  if (!elements.dayDetailList || !state.dayDetailDate) {
-    return;
-  }
-  const detailDate = new Date(`${state.dayDetailDate}T00:00:00`);
-  const slots = visibleSlotsForDate(state.dayDetailDate).sort((a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime());
-  elements.dayDetailTitle.textContent = detailDate.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
-  elements.dayDetailSubtitle.textContent = slots.length
-    ? `${slots.length} scheduled slot${slots.length === 1 ? "" : "s"}`
-    : "No scheduled slots for this day.";
-  if (!slots.length) {
-    elements.dayDetailList.innerHTML = `<div class="card"><div class="muted">Nothing is scheduled for this day yet.</div></div>`;
-    return;
-  }
-  const projectedAssignments = buildProjectedAssignments();
-  elements.dayDetailList.innerHTML = slots.map((slot) => {
-    const category = categoryById(slot.categoryId);
-    const queueItem = queueItemById(slot.assignedQueueItemId) || projectedQueueItemFor(slot.id, projectedAssignments);
-    return `
-      <article class="day-detail-item">
-        <div class="section-head">
-          <strong>${escapeHtml(formatTime(slot.scheduledAt))} | ${escapeHtml(category?.name || "Category")}</strong>
-          <span class="badge">${escapeHtml(slot.status || "scheduled")}</span>
-        </div>
-        <div class="muted">${escapeHtml(destinationNameForId(slot.pageId) || "No destination")}</div>
-        <div>${escapeHtml(queueItem?.text?.slice(0, 180) || "No queued post is currently lined up for this slot.")}</div>
-      </article>
-    `;
-  }).join("");
-}
-
-function renderSlotSnippet(slot, projectedAssignments = null) {
-  const category = categoryById(slot.categoryId);
-  const queueItem = queueItemById(slot.assignedQueueItemId) || projectedQueueItemFor(slot.id, projectedAssignments);
-  const statusLabel = slot.status === "retrying"
-    ? `Retry ${slot.retryCount || 1}`
-    : slot.status === "failed"
-      ? "Failed"
-      : slot.status === "no-content"
-        ? "No Content"
-      : slot.status === "published"
-        ? "Published"
-        : slot.status === "facebook-scheduled"
-          ? "Scheduled in Facebook"
-          : "";
-  return `
-    <button class="slot-pill ${slot.status} ${slot.id === state.selectedSlotId ? "is-selected" : ""}" draggable="${["published", "facebook-scheduled", "no-content"].includes(slot.status) ? "false" : "true"}" data-slot-id="${slot.id}" style="border-left-color:${category?.color || "#2563eb"}">
-      <strong class="slot-pill-time">${formatTime(slot.scheduledAt)}</strong>
-      <div class="slot-pill-category">${escapeHtml(category?.name || "Category")}</div>
-      <div class="muted slot-pill-status">${statusLabel ? `${escapeHtml(statusLabel)}${slot.nextRetryAt ? ` | ${escapeHtml(formatRetryTime(slot.nextRetryAt))}` : ""}` : "&nbsp;"}</div>
-      <div class="muted slot-pill-text">${escapeHtml(queueItem?.text?.slice(0, 120) || (slot.status === "no-content" ? "No saved post was available for this slot." : "Next queued post pending"))}</div>
-    </button>
-  `;
 }
 
 function bindSchedulerInteractions(container, mode) {
+  const projectedAssignments = buildProjectedAssignments();
   container.querySelectorAll("[data-date]").forEach((node) => {
     node.addEventListener("click", (event) => {
       if (event.target.closest("[data-slot-id]")) {
@@ -2667,7 +2150,9 @@ function bindSchedulerInteractions(container, mode) {
       state.selectedSlotId = node.dataset.slotId;
       renderScheduler();
       const slot = state.data.scheduleSlots.find((entry) => entry.id === node.dataset.slotId);
-      const assigned = slot?.assignedQueueItemId ? queueItemById(slot.assignedQueueItemId) : null;
+      const assigned = slot?.assignedQueueItemId
+        ? queueItemById(slot.assignedQueueItemId)
+        : projectedQueueItemFor(node.dataset.slotId, projectedAssignments);
       if (assigned?.id) {
         openPostEditor(assigned.id);
         return;
@@ -2694,124 +2179,11 @@ function bindSchedulerInteractions(container, mode) {
 }
 
 function renderMediaPreview() {
-  const previewPaths = buildPreviewMediaPaths({
-    primaryPaths: state.draftMediaPaths,
-    fallbackPath: state.draftMediaPath || state.draftMediaPath || state.draftMediaPath
-  });
-  elements.mediaPath.textContent = previewPaths.length
-    ? mediaSelectionLabel(previewPaths)
-    : "No file selected";
-  if (!previewPaths.length) {
-    elements.mediaPreview.innerHTML = `<div class="muted">Attach image or video media when needed.</div>`;
-    return;
-  }
-  renderMediaCollectionInto(elements.mediaPreview, previewPaths, "Selected media", {
-    onMoveLeft: (index) => reorderComposerMedia(index, -1),
-    onMoveRight: (index) => reorderComposerMedia(index, 1)
-  });
+  mediaPreviewController.renderComposer();
 }
 
 function renderEditorMediaPreview() {
-  const previewPaths = buildPreviewMediaPaths({
-    primaryPaths: state.editorMediaPaths,
-    fallbackPath: state.editorMediaPath
-  });
-  elements.postEditorMediaPath.textContent = previewPaths.length ? mediaSelectionLabel(previewPaths) : "No file selected";
-  if (!previewPaths.length) {
-    elements.postEditorMediaPreview.innerHTML = `<div class="muted">Attach image or video media when needed.</div>`;
-    return;
-  }
-  renderMediaCollectionInto(elements.postEditorMediaPreview, previewPaths, "Selected media", {
-    onMoveLeft: (index) => reorderEditorMedia(index, -1),
-    onMoveRight: (index) => reorderEditorMedia(index, 1)
-  });
-}
-
-function renderImageInto(container, filePath, altText) {
-  const img = document.createElement("img");
-  img.alt = altText;
-  img.src = toFileUrl(filePath);
-  img.addEventListener("error", () => {
-    container.innerHTML = `<div class="muted">Preview could not be loaded for ${escapeHtml(filePath)}</div>`;
-  }, { once: true });
-  container.innerHTML = "";
-  container.appendChild(img);
-}
-
-function renderMediaCollectionInto(container, filePaths, altText, reorderOptions = null) {
-  const paths = normalizeMediaPathList(filePaths);
-  if (!paths.length) {
-    container.innerHTML = `<div class="muted">Attach image or video media when needed.</div>`;
-    return;
-  }
-  if (paths.length === 1 && isVideoPath(paths[0])) {
-    container.innerHTML = `<video controls src="${toFileUrl(paths[0])}"></video>`;
-    return;
-  }
-  const gallery = document.createElement("div");
-  gallery.className = "media-preview-grid";
-  paths.forEach((filePath, index) => {
-    const card = document.createElement("figure");
-    card.className = "media-preview-item";
-    if (paths.length > 1 && reorderOptions) {
-      const controls = document.createElement("div");
-      controls.className = "media-preview-controls";
-
-      const leftButton = document.createElement("button");
-      leftButton.type = "button";
-      leftButton.className = "button button-secondary button-small";
-      leftButton.textContent = "Left";
-      leftButton.disabled = index === 0;
-      leftButton.addEventListener("click", () => {
-        reorderOptions.onMoveLeft?.(index);
-      });
-
-      const rightButton = document.createElement("button");
-      rightButton.type = "button";
-      rightButton.className = "button button-secondary button-small";
-      rightButton.textContent = "Right";
-      rightButton.disabled = index === paths.length - 1;
-      rightButton.addEventListener("click", () => {
-        reorderOptions.onMoveRight?.(index);
-      });
-
-      controls.appendChild(leftButton);
-      controls.appendChild(rightButton);
-      card.appendChild(controls);
-    }
-    const caption = document.createElement("figcaption");
-    caption.textContent = `${index + 1}. ${String(filePath).split(/[/\\]/).pop() || `Media ${index + 1}`}`;
-    if (isVideoPath(filePath)) {
-      const video = document.createElement("video");
-      video.controls = true;
-      video.src = toFileUrl(filePath);
-      card.appendChild(video);
-    } else {
-      const img = document.createElement("img");
-      img.alt = `${altText} ${index + 1}`;
-      img.src = toFileUrl(filePath);
-      img.addEventListener("error", () => {
-        card.innerHTML = `<div class="muted">Preview could not be loaded for ${escapeHtml(filePath)}</div>`;
-      }, { once: true });
-      card.appendChild(img);
-    }
-    card.appendChild(caption);
-    gallery.appendChild(card);
-  });
-  container.innerHTML = "";
-  container.appendChild(gallery);
-}
-
-function movePathIndex(paths, index, direction) {
-  const normalized = normalizeMediaPathList(paths);
-  const targetIndex = index + direction;
-  if (index < 0 || index >= normalized.length || targetIndex < 0 || targetIndex >= normalized.length) {
-    return normalized;
-  }
-  const next = normalized.slice();
-  const [moved] = next.splice(index, 1);
-  next.splice(targetIndex, 0, moved);
-  return next;
+  mediaPreviewController.renderEditor();
 }
 
 function reorderComposerMedia(index, direction) {
@@ -2820,7 +2192,6 @@ function reorderComposerMedia(index, direction) {
     return;
   }
   state.draftMediaPaths = nextPaths;
-  state.draftMediaPath = nextPaths[0] || "";
   state.draftMediaPath = nextPaths[0] || "";
   renderMediaPreview();
 }
@@ -2839,10 +2210,10 @@ function resetQueueForm() {
   elements.queueForm.reset();
   elements.queueType.value = "text";
   elements.queuePosition.value = "bottom";
+  state.directPostPageId = state.data.settings.defaultPageId || state.data.settings.pages[0]?.id || "";
   state.draftMediaPaths = [];
   state.draftMediaPath = "";
   state.editingQueueItemId = "";
-  applyStoryDefaultToComposer();
   renderMediaPreview();
   renderQueueFormHeader();
 }
@@ -3080,76 +2451,6 @@ async function moveCategory(categoryId, direction) {
   render();
 }
 
-function normalizeMediaPathList(paths) {
-  return Array.from(new Set(
-    (Array.isArray(paths) ? paths : [paths])
-      .map((entry) => String(entry || "").trim())
-      .filter(Boolean)
-  ));
-}
-
-function normalizeSelectedMediaPaths(paths) {
-  const normalizedPaths = normalizeMediaPathList(paths);
-  if (!normalizedPaths.length) {
-    return [];
-  }
-  if (normalizedPaths.length === 1) {
-    return normalizedPaths;
-  }
-  return normalizedPaths.every((filePath) => isImagePath(filePath)) ? normalizedPaths : [];
-}
-
-function buildPreviewMediaPaths({ primaryPaths = [], fallbackPath = "" } = {}) {
-  const normalizedPaths = normalizeMediaPathList(primaryPaths);
-  if (normalizedPaths.length) {
-    return normalizedPaths;
-  }
-  return normalizeMediaPathList([fallbackPath]);
-}
-
-function mediaSelectionLabel(paths) {
-  const normalizedPaths = normalizeMediaPathList(paths);
-  if (!normalizedPaths.length) {
-    return "No file selected";
-  }
-  if (normalizedPaths.length === 1) {
-    return String(normalizedPaths[0]).split(/[/\\]/).pop() || "Media selected";
-  }
-  return `${normalizedPaths.length} files selected`;
-}
-
-function queueItemMediaCount(item = {}) {
-  const mediaPaths = normalizeMediaPathList(item.finalMediaPaths?.length ? item.finalMediaPaths : item.mediaPaths);
-  if (mediaPaths.length) {
-    return mediaPaths.length;
-  }
-  return item.finalMediaPath || item.mediaPath ? 1 : 0;
-}
-
-function normalizeQueueItemMedia({
-  type = "text",
-  mediaPaths = [],
-  mediaPath = "",
-  finalMediaPaths = [],
-  finalMediaPath = ""
-} = {}) {
-  const normalizedType = type || "text";
-  const sourcePaths = normalizeMediaPathList(mediaPaths.length ? mediaPaths : [mediaPath]);
-  const currentPaths = normalizeMediaPathList(finalMediaPaths.length ? finalMediaPaths : [finalMediaPath || mediaPath]);
-  const hasMedia = Boolean(currentPaths.length || sourcePaths.length);
-  const effectiveSourcePaths = sourcePaths.length ? sourcePaths : currentPaths;
-  const effectiveFinalPaths = currentPaths.length ? currentPaths : effectiveSourcePaths;
-  const effectiveFinalPath = effectiveFinalPaths[0] || "";
-  return {
-    type: hasMedia
-      ? (normalizedType === "text" ? (isVideoPath(effectiveFinalPath) ? "video" : "image") : normalizedType)
-      : normalizedType,
-    mediaPaths: hasMedia ? effectiveSourcePaths : [],
-    mediaPath: hasMedia ? effectiveSourcePaths[0] || "" : "",
-    finalMediaPaths: hasMedia ? effectiveFinalPaths : [],
-    finalMediaPath: hasMedia ? effectiveFinalPath : ""
-  };
-}
 function statusRank(status) {
   const order = { queued: 0, retrying: 1, scheduled: 2, failed: 3, "no-content": 4, published: 5 };
   return order[status] ?? 9;
@@ -3157,43 +2458,6 @@ function statusRank(status) {
 
 function formatRetryTime(value) {
   return new Date(value).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-}
-
-function formatMetricValue(value) {
-  if (value === null || value === undefined || value === "") {
-    return "-";
-  }
-  const numeric = Number(value);
-  if (Number.isFinite(numeric)) {
-    return numeric.toLocaleString();
-  }
-  return String(value);
-}
-
-function formatMetricsDate(value) {
-  if (!value) {
-    return "-";
-  }
-  return new Date(value).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
-}
-
-function buildMonthDates(monthStart) {
-  const first = startOfWeek(monthStart);
-  return Array.from({ length: 42 }, (_, index) => addDays(first, index));
-}
-
-function ensureValidDate(candidate, fallback = new Date()) {
-  if (candidate instanceof Date && Number.isFinite(candidate.getTime())) {
-    return new Date(candidate);
-  }
-  const parsed = new Date(candidate);
-  if (Number.isFinite(parsed.getTime())) {
-    return parsed;
-  }
-  if (fallback == null) {
-    return null;
-  }
-  return new Date(fallback);
 }
 
 function resolveCalendarAnchorDate() {
@@ -3204,58 +2468,6 @@ function resolveCalendarAnchorDate() {
     }
   }
   return ensureValidDate(state.visibleDate, new Date());
-}
-
-function startOfMonth(date) {
-  const safeDate = ensureValidDate(date);
-  return new Date(safeDate.getFullYear(), safeDate.getMonth(), 1);
-}
-
-function startOfWeek(date) {
-  const next = ensureValidDate(date);
-  const offset = (next.getDay() + 6) % 7;
-  next.setHours(0, 0, 0, 0);
-  next.setDate(next.getDate() - offset);
-  return next;
-}
-
-function addMonths(date, count) {
-  const safeDate = ensureValidDate(date);
-  return new Date(safeDate.getFullYear(), safeDate.getMonth() + count, 1);
-}
-
-function addDays(date, count) {
-  const next = ensureValidDate(date);
-  next.setDate(next.getDate() + count);
-  return next;
-}
-
-function startOfDay(date) {
-  const next = ensureValidDate(date);
-  next.setHours(0, 0, 0, 0);
-  return next;
-}
-
-function toDateKey(date) {
-  const safeDate = ensureValidDate(date);
-  return [safeDate.getFullYear(), String(safeDate.getMonth() + 1).padStart(2, "0"), String(safeDate.getDate()).padStart(2, "0")].join("-");
-}
-
-function toDateInputValue(date) {
-  return toDateKey(date);
-}
-
-function toDateTimeLocalValue(date) {
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
-  return local.toISOString().slice(0, 16);
-}
-
-function formatTime(value) {
-  return new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
-
-function formatShortDate(date) {
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function describeFirstCommentStatus(item) {
@@ -3278,26 +2490,6 @@ function describeFirstCommentStatus(item) {
   return "First comment pending";
 }
 
-function describeStoryStatus(item) {
-  if (!item.publishToStory) {
-    return "No Story";
-  }
-  const status = String(item.storyStatus || "pending");
-  if (status === "published") {
-    return "Story published";
-  }
-  if (status === "retrying") {
-    return "Story retrying";
-  }
-  if (status === "waiting-for-post") {
-    return "Story waiting";
-  }
-  if (status === "failed") {
-    return "Story failed";
-  }
-  return "Story pending";
-}
-
 function queueItemStatusDetail(item) {
   const detail = String(item.errorMessage || "").trim();
   if (!detail) {
@@ -3309,27 +2501,6 @@ function queueItemStatusDetail(item) {
   return detail;
 }
 
-function queueItemStoryDetail(item) {
-  if (!item.publishToStory) {
-    return "";
-  }
-  return String(item.storyLastError || "").trim();
-}
-
-function isImagePath(filePath) {
-  return /\.(png|jpe?g|gif|webp|bmp|tiff?)$/i.test(filePath || "");
-}
-
-function isVideoPath(filePath) {
-  return /\.(mp4|mov|m4v|avi)$/i.test(filePath || "");
-}
-
-function toFileUrl(filePath) {
-  const normalized = String(filePath || "").replace(/\\/g, "/");
-  const parts = normalized.split("/").map((part, index) => (index === 0 && /^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part)));
-  return `file:///${parts.join("/")}`;
-}
-
 function escapeHtml(value) {
   return String(value || "")
     .replaceAll("&", "&amp;")
@@ -3337,15 +2508,6 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
-}
-
-function safeExternalUrl(value) {
-  try {
-    const parsed = new URL(String(value || "").trim());
-    return parsed.protocol === "https:" ? parsed.toString() : "";
-  } catch {
-    return "";
-  }
 }
 
 function setStatusMessage(message) {

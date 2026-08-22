@@ -275,10 +275,17 @@ function enqueueWrite(task) {
   return run;
 }
 
+function statesEqual(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
 async function updateFullState(updater) {
   return enqueueWrite(async () => {
     const current = await loadFullState();
     const next = normalizeFullState(await updater(current));
+    if (statesEqual(current, next)) {
+      return current;
+    }
     await writeStateFile(next);
     return next;
   });

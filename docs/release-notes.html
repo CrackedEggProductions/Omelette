@@ -10,8 +10,8 @@
     <main class="shell">
       <section class="hero">
         <span class="eyebrow">Release Notes</span>
-        <h1>Omelette v0.5.8</h1>
-        <p>This release focuses on background uptime, boot launch behavior, and a cleaner tray-first desktop flow so Omelette can stay out of the way while it keeps working.</p>
+        <h1>Omelette v0.5.13</h1>
+        <p>This release prevents Windows startup timing from making healthy Meta Page connections look disconnected.</p>
         <nav class="nav">
           <a href="./index.html">Help Home</a>
           <a href="./getting-started.html">Getting Started</a>
@@ -22,11 +22,11 @@
       <section class="panel">
         <h2>Highlights</h2>
         <ul>
-          <li>Packaged Omelette now registers itself to launch at Windows login automatically.</li>
-          <li>Login launches start hidden in the tray so the app comes up in the background instead of flashing the main window onto the desktop.</li>
-          <li>Standard close and minimize actions still keep Omelette running in the background, preserving the tray-first workflow.</li>
-          <li>Development runs stay unchanged because launch-at-login is only enabled for packaged builds.</li>
-          <li>Verification for this release covers the full `npm run verify` suite before packaging.</li>
+          <li>Temporary DNS, VPN, Wi-Fi, and Meta service failures now show a neutral retrying state instead of a red authentication failure.</li>
+          <li>Transient Page checks retry automatically every five seconds until the connection recovers.</li>
+          <li>An already-validated Page stays green during a temporary outage while Omelette retries in the background.</li>
+          <li>Red Page indicators are reserved for confirmed Meta token rejection.</li>
+          <li>The onboarding action says <strong>Reconnect Meta</strong> only when token diagnostics actually require reconnection.</li>
         </ul>
       </section>
 
@@ -34,9 +34,9 @@
         <h2>Recommended rollout checks</h2>
         <ol>
           <li>Install or run the packaged build once and confirm Omelette appears in Windows startup apps.</li>
-          <li>Sign out or reboot, then confirm Omelette starts in the tray without opening the main window on login.</li>
-          <li>Use the tray icon to reopen the main window and confirm normal interaction still works afterward.</li>
-          <li>Open the Help menu and confirm the bundled release notes page reports v0.5.8.</li>
+          <li>Restart Windows and open Omelette from the tray while networking is still settling.</li>
+          <li>Confirm temporary Page checks are neutral and become green automatically without reconnecting Meta.</li>
+          <li>Open the Help menu and confirm the bundled release notes page reports v0.5.13.</li>
         </ol>
       </section>
     </main>

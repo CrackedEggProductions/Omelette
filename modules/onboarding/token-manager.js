@@ -97,9 +97,11 @@ class OnboardingManager {
   buildDiagnostics(config = {}) {
     const pages = this.getStoredPagesFromConfig(config);
     const tokenStatus = this.classifyUserTokenStatus(config);
+    const redirectUri = config.redirectUri || this.defaults.redirectUri;
+    const usesHostedCallback = !oauth.isLocalRedirectUri(redirectUri);
     return {
-      appConfigured: Boolean(config.appId && config.appSecret),
-      redirectUri: config.redirectUri || this.defaults.redirectUri,
+      appConfigured: Boolean(config.appId && (usesHostedCallback || config.appSecret)),
+      redirectUri,
       grantedScopes: Array.isArray(config.grantedScopes) ? config.grantedScopes.slice() : this.getScopes(config),
       hasUserToken: Boolean(this.getStoredUserToken(config)),
       userTokenIsLongLived: Boolean(config.userTokenIsLongLived),

@@ -4,15 +4,25 @@ Omelette currently runs as an Electron app with a fairly direct renderer -> prel
 
 ## Runtime Layers
 
-- **Renderer**: `src/app.js`
-  - owns UI state, screen rendering, modal flows, and user interactions
+- **Renderer entry**: `src/app.js`
+  - owns shared UI state and composes focused renderer controllers
+  - still contains the calendar, composer, queue rendering, and shared utility code awaiting staged extraction
+- **Renderer controllers**
+  - `src/archive-controller.js` owns Archive actions and bridge coordination
+  - `src/calendar-utils.js` owns pure local-date calculations used by calendar rendering and slot generation
+  - `src/calendar-view.js` owns month, week, day-detail, and slot markup while receiving interaction callbacks from the renderer
+  - `src/settings-controller.js` owns onboarding and settings interactions
+  - `src/media-preview.js` owns media path normalization, file URL conversion, and composer/editor previews
+  - `src/comment-generator-controller.js` owns Comment Generator rendering, modal state, events, and API mutations
   - talks to the backend only through preload bridges
 - **Preload**: `preload.js`
   - exposes `schedulerApi`, `archiveApi`, and runtime metadata to the renderer
 - **Main process**: `src/main.js`
   - owns the BrowserWindow lifecycle, dev-log window, and archive file picking/clearing
+- **Backend IPC contract**: `src/backend/ipc-methods.js`
+  - owns the explicit renderer-to-backend allowlist independently of Electron startup
 - **Backend service**: `src/backend/service.js`
-  - orchestrates persistence, Comment Generator behaviour, onboarding/token calls, publishing, and metrics access
+  - orchestrates persistence, Comment Generator behaviour, onboarding/token calls, and publishing
 - **State store**: `src/backend/state-store.js`
   - persists renderer and comment-generator state sections together
   - now supports isolated config paths so tests can run without touching the repo's live config data
@@ -36,11 +46,11 @@ Omelette currently runs as an Electron app with a fairly direct renderer -> prel
 ## Verification Baseline
 
 - `npm run check` validates syntax across the main JavaScript files
-- `npm test` runs smoke coverage around archive settings, publish policy, Comment Generator, scheduler service, and state-store layers
+- `npm test` covers archive settings, credential encryption, IPC and renderer contracts, publish policy, Comment Generator, scheduler service, and state-store layers
 - `npm run verify` runs the combined baseline
 
 ## Next Architecture Work
 
-- split `src/app.js` into smaller feature-oriented renderer modules
-- keep reducing the responsibility load inside `src/backend/service.js`
+- split `src/app.js` incrementally along calendar, composer, and queue-rendering boundaries, preserving the explicit dependency-injection pattern used by the existing controllers
+- keep moving cohesive, pure scheduler-state responsibilities out of `src/backend/service.js` when those areas are next changed
 - add workflow-level verification around archive, backup/import, and publish simulation paths

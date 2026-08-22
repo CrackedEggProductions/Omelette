@@ -6,16 +6,16 @@ const { URL } = require('url');
 const OnboardingManager = require('../../modules/onboarding/token-manager');
 const oauthClient = require('../../modules/onboarding/oauth-client');
 const CommentGenerator = require('../../modules/comment-generator/comment-schema');
-const { createReplyManagerService } = require('./reply-manager-service');
 const {
   buildCategoryPublishConflictMessage,
   findCategoryPublishForDay,
   localDateKeyForTimestamp,
   shouldUseLivePublish
 } = require('./publish-policy');
-const { resolveOmeletteDataDir } = require('../shared/data-paths');
 const stateStore = require('./state-store');
 const PUBLISH_INTERVAL_MS = 60_000;
+const PAGE_TOKEN_REFRESH_INTERVAL_MS = 15 * 60_000;
+const PAGE_TOKEN_REFRESH_RETRY_MS = 60_000;
 const FACEBOOK_MIN_SCHEDULE_LEAD_MS = 20 * 60_000;
 const FACEBOOK_SCHEDULE_AHEAD_DAYS = 29;
 const FACEBOOK_SCHEDULE_AHEAD_MS = FACEBOOK_SCHEDULE_AHEAD_DAYS * 24 * 60 * 60_000;
@@ -101,10 +101,6 @@ function hasNewerQueueOperationalState(existing = {}, incoming = {}) {
   );
 }
 
-function hasNewerStoryState(existing = {}, incoming = {}) {
-  return false;
-}
-
 function hasNewerFirstCommentState(existing = {}, incoming = {}) {
   if (!existing.firstComment || !incoming.firstComment) {
     return false;
@@ -157,18 +153,6 @@ function mergeQueueItemOperationalState(existing = {}, incoming = {}) {
       firstCommentLastError: existing.firstCommentLastError
     };
   }
-  if (hasNewerStoryState(existing, incoming)) {
-    merged = {
-      ...merged,
-      storyStatus: existing.storyStatus,
-      storyPublishedAt: existing.storyPublishedAt,
-      storyPostId: existing.storyPostId,
-      storyRetryCount: existing.storyRetryCount,
-      nextStoryRetryAt: existing.nextStoryRetryAt,
-      lastStoryAttemptAt: existing.lastStoryAttemptAt,
-      storyLastError: existing.storyLastError
-    };
-  }
   return merged;
 }
 
@@ -195,24 +179,33 @@ function mergeScheduleSlotOperationalState(existing = {}, incoming = {}) {
   };
 }
 
-function queueItemSupportsStory(item = {}) {
-  return false;
-}
+const LEGACY_STORY_FIELDS = [
+  'publishToStory',
+  'storyStatus',
+  'storyPublishedAt',
+  'storyPostId',
+  'storyRetryCount',
+  'nextStoryRetryAt',
+  'lastStoryAttemptAt',
+  'storyLastError'
+];
 
-function defaultStoryStatusForQueueItem(item = {}) {
-  return 'none';
+function stripLegacyStoryState(item = {}) {
+  const normalized = { ...item };
+  LEGACY_STORY_FIELDS.forEach((field) => delete normalized[field]);
+  return normalized;
 }
 
 function normalizeQueueItem(item = {}) {
+  const baseItem = stripLegacyStoryState(item);
   const mediaPaths = getSourceMediaPaths(item);
   const finalMediaPaths = getFinalMediaPaths(item);
   const primarySourceMediaPath = mediaPaths[0] || '';
   const primaryFinalMediaPath = finalMediaPaths[0] || '';
   const normalizedType = item.type || 'text';
   const hasMedia = Boolean(primaryFinalMediaPath || primarySourceMediaPath);
-  const publishToStory = false;
   return {
-    ...item,
+    ...baseItem,
     id: item.id || `${Date.now()}-${Math.random().toString(16).slice(2)}`,
     pageId: item.pageId || '',
     categoryId: item.categoryId || '',
@@ -242,14 +235,6 @@ function normalizeQueueItem(item = {}) {
     lastFirstCommentAttemptAt: item.lastFirstCommentAttemptAt || '',
     firstCommentLastTargets: Array.isArray(item.firstCommentLastTargets) ? item.firstCommentLastTargets : [],
     firstCommentLastError: item.firstCommentLastError || '',
-    publishToStory,
-    storyStatus: 'none',
-    storyPublishedAt: '',
-    storyPostId: '',
-    storyRetryCount: 0,
-    nextStoryRetryAt: '',
-    lastStoryAttemptAt: '',
-    storyLastError: '',
     errorMessage: item.errorMessage || '',
     retryCount: Number(item.retryCount) || 0,
     nextRetryAt: item.nextRetryAt || '',
@@ -258,14 +243,22 @@ function normalizeQueueItem(item = {}) {
   };
 }
 
+function shouldAlignSlotPublishAt(slot = {}) {
+  return !['facebook-scheduled', 'published'].includes(String(slot.status || 'scheduled'));
+}
+
 function normalizeScheduleSlot(slot = {}) {
+  const scheduledAt = slot.scheduledAt || new Date().toISOString();
+  const publishAt = shouldAlignSlotPublishAt(slot)
+    ? scheduledAt
+    : (slot.publishAt || scheduledAt || new Date().toISOString());
   return {
     ...slot,
     id: slot.id || `${Date.now()}-${Math.random().toString(16).slice(2)}`,
     pageId: slot.pageId || '',
     categoryId: slot.categoryId || '',
-    scheduledAt: slot.scheduledAt || new Date().toISOString(),
-    publishAt: slot.publishAt || slot.scheduledAt || new Date().toISOString(),
+    scheduledAt,
+    publishAt,
     status: slot.status || 'scheduled',
     assignedQueueItemId: slot.assignedQueueItemId || '',
     publishedObjectId: slot.publishedObjectId || '',
@@ -486,20 +479,76 @@ function classifyPublishError(error) {
   return { message, retryable };
 }
 
+function classifyConnectionError(error) {
+  const payloadError = error?.payload?.error || {};
+  const graphCode = Number(payloadError.code) || 0;
+  const statusCode = Number(error?.statusCode) || 0;
+  const errorCode = String(error?.code || error?.cause?.code || '').toUpperCase();
+  const message = String(payloadError.message || error?.message || 'Page validation failed.').trim();
+  const normalized = message.toLowerCase();
+  const reconnectRequired = graphCode === 190;
+  const transientCodes = new Set([
+    'EAI_AGAIN',
+    'ECONNABORTED',
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'ENETDOWN',
+    'ENETUNREACH',
+    'ENOTFOUND',
+    'EPIPE',
+    'ETIMEDOUT',
+    'ERR_NETWORK',
+    'OMELETTE_HTTP_TIMEOUT'
+  ]);
+  const transientByMessage = [
+    'fetch failed',
+    'network',
+    'socket',
+    'temporarily unavailable',
+    'temporary failure',
+    'timed out',
+    'timeout',
+    'try again'
+  ].some((pattern) => normalized.includes(pattern));
+  const transient = !reconnectRequired && (
+    payloadError.is_transient === true
+    || statusCode === 429
+    || statusCode >= 500
+    || transientCodes.has(errorCode)
+    || transientByMessage
+  );
+
+  if (reconnectRequired) {
+    return {
+      message: 'Meta rejected this token. Reconnect Meta to refresh Page access.',
+      reconnectRequired: true,
+      transient: false
+    };
+  }
+  if (transient) {
+    return {
+      message: 'Meta is temporarily unreachable. Omelette will retry automatically.',
+      reconnectRequired: false,
+      transient: true
+    };
+  }
+  return {
+    message,
+    reconnectRequired: false,
+    transient: false
+  };
+}
+
 class BackendService {
   constructor(options = {}) {
     this.onboarding = new OnboardingManager();
     this.commentGenerator = new CommentGenerator();
     this.pageTokens = new Map();
+    this.cachedPages = [];
+    this.nextPageTokenRefreshAt = 0;
+    this.pageTokenRefreshIntervalMs = Number(options.pageTokenRefreshIntervalMs) || PAGE_TOKEN_REFRESH_INTERVAL_MS;
     this.publisherTimer = null;
     this.publisherTaskChain = Promise.resolve();
-    this.replyManager = createReplyManagerService({
-      dataDir: resolveOmeletteDataDir(),
-      getSchedulerState: () => this.rendererState,
-      getPageAccessToken: (pageId) => this.pageTokens.get(pageId) || '',
-      graphClient: oauthClient,
-      logAction: () => {}
-    });
     this.ready = this.initialize();
     this.autoStartPublisherLoop = options.startPublisherLoop !== false;
     if (this.autoStartPublisherLoop) {
@@ -508,17 +557,19 @@ class BackendService {
   }
 
   async initialize() {
-    const rendererState = await stateStore.loadRendererState();
+    const storedRendererState = await stateStore.loadRendererState();
     const commentState = await stateStore.loadCommentState();
-    this.rendererState = normalizeRendererState(rendererState);
-    if (this._dedupeScheduleSlots() || this._pruneNoContentFailureSlots()) {
+    this.rendererState = normalizeRendererState(storedRendererState);
+    const normalizedStateChanged = JSON.stringify(storedRendererState) !== JSON.stringify(this.rendererState);
+    const slotsDeduplicated = this._dedupeScheduleSlots();
+    const slotsPruned = this._pruneNoContentFailureSlots();
+    if (normalizedStateChanged || slotsDeduplicated || slotsPruned) {
       this.rendererState = await stateStore.saveRendererState(this.rendererState);
     }
     this.commentGenerator.hydrate(commentState.fields || commentState);
     this.commentState = commentState;
-    const pages = await this._refreshPageTokens().catch(() => []);
+    const pages = await this._refreshPageTokens({ force: true }).catch(() => []);
     await this._syncRendererPages(pages).catch(() => {});
-    await this.replyManager.start().catch(() => {});
   }
 
   async ensureReady() {
@@ -587,14 +638,6 @@ class BackendService {
           facebookScheduledAt: existing.facebookScheduledAt,
           facebookScheduledPublishTime: existing.facebookScheduledPublishTime,
           livePostResolvedAt: existing.livePostResolvedAt,
-          publishToStory: existing.publishToStory,
-          storyStatus: existing.storyStatus,
-          storyPublishedAt: existing.storyPublishedAt,
-          storyPostId: existing.storyPostId,
-          storyRetryCount: existing.storyRetryCount,
-          nextStoryRetryAt: existing.nextStoryRetryAt,
-          lastStoryAttemptAt: existing.lastStoryAttemptAt,
-          storyLastError: existing.storyLastError,
           firstCommentStatus: existing.firstCommentStatus || item.firstCommentStatus,
           errorMessage: existing.errorMessage,
           retryCount: existing.retryCount,
@@ -744,8 +787,13 @@ class BackendService {
 
   async loadState() {
     await this.ensureReady();
-    this.rendererState = normalizeRendererState(await stateStore.loadRendererState());
-    if (this._repairScheduledSlotAssignments() || this._dedupeScheduleSlots() || this._pruneNoContentFailureSlots()) {
+    const storedRendererState = await stateStore.loadRendererState();
+    this.rendererState = normalizeRendererState(storedRendererState);
+    const normalizedStateChanged = JSON.stringify(storedRendererState) !== JSON.stringify(this.rendererState);
+    const assignmentsRepaired = this._repairScheduledSlotAssignments();
+    const slotsDeduplicated = this._dedupeScheduleSlots();
+    const slotsPruned = this._pruneNoContentFailureSlots();
+    if (normalizedStateChanged || assignmentsRepaired || slotsDeduplicated || slotsPruned) {
       this.rendererState = await stateStore.saveRendererState(this.rendererState);
     }
     return this.rendererState;
@@ -773,45 +821,6 @@ class BackendService {
       await this.reload();
     }
     return result;
-  }
-
-  async getCommentsState() {
-    await this.ensureReady();
-    await this._refreshPageTokens().catch(() => {});
-    return this.replyManager.buildRendererState();
-  }
-
-  async refreshCommentsNow() {
-    await this.ensureReady();
-    await this._refreshPageTokens().catch(() => {});
-    return this.replyManager.refreshNow();
-  }
-
-  async saveCommentsSettings(settings) {
-    await this.ensureReady();
-    return this.replyManager.saveSettings(settings);
-  }
-
-  async sendCommentReply(commentId, message) {
-    await this.ensureReady();
-    await this._refreshPageTokens().catch(() => {});
-    return this.replyManager.sendReply(commentId, message);
-  }
-
-  async updateCommentStatus(commentId, status) {
-    await this.ensureReady();
-    return this.replyManager.updateItemStatus(commentId, status);
-  }
-
-  async dismissAllOpenComments() {
-    await this.ensureReady();
-    return this.replyManager.dismissAllOpenItems();
-  }
-
-  async moderateComment(commentId, action, options) {
-    await this.ensureReady();
-    await this._refreshPageTokens().catch(() => {});
-    return this.replyManager.moderateComment(commentId, action, options);
   }
 
   async configureOnboarding(payload) {
@@ -844,7 +853,7 @@ class BackendService {
 
   async fetchPageList() {
     await this.ensureReady();
-    const pages = await this.onboarding.fetchPageList();
+    const pages = await this._refreshPageTokens({ force: true });
     return sanitizePagesForRenderer(pages);
   }
 
@@ -866,19 +875,25 @@ class BackendService {
 
   async _syncRendererPages(pages = []) {
     const sanitized = pages.map((page) => ({ id: page.id, name: page.name }));
-    this.rendererState.settings.pages = sanitized;
-    if (!sanitized.length) {
-      this.rendererState.settings.defaultPageId = '';
-    } else if (!this.rendererState.settings.defaultPageId || !sanitized.some((page) => page.id === this.rendererState.settings.defaultPageId)) {
-      this.rendererState.settings.defaultPageId = sanitized[0].id;
+    const currentPages = (this.rendererState.settings.pages || []).map((page) => ({ id: page.id, name: page.name }));
+    const currentDefaultPageId = this.rendererState.settings.defaultPageId || '';
+    const nextDefaultPageId = !sanitized.length
+      ? ''
+      : sanitized.some((page) => page.id === currentDefaultPageId)
+        ? currentDefaultPageId
+        : sanitized[0].id;
+    const changed = JSON.stringify(currentPages) !== JSON.stringify(sanitized) || currentDefaultPageId !== nextDefaultPageId;
+    if (changed) {
+      this.rendererState.settings.pages = sanitized;
+      this.rendererState.settings.defaultPageId = nextDefaultPageId;
+      this.rendererState = await stateStore.saveRendererState(this.rendererState);
     }
-    this.rendererState = await stateStore.saveRendererState(this.rendererState);
     return sanitized;
   }
 
   async testAllConnections() {
     await this.ensureReady();
-    const pages = await this._refreshPageTokens();
+    const pages = await this._refreshPageTokens({ force: true });
     const sanitized = await this._syncRendererPages(pages);
     if (!pages.length) {
       return {
@@ -891,20 +906,27 @@ class BackendService {
     return { mode: 'live', results, pages: sanitized };
   }
 
-  async _refreshPageTokens() {
-    let pages = [];
+  async _refreshPageTokens(options = {}) {
+    const now = Date.now();
+    if (!options.force && now < this.nextPageTokenRefreshAt) {
+      return this.cachedPages.map((page) => ({ ...page }));
+    }
+    let pages;
     try {
       pages = await this.onboarding.fetchPageList();
     } catch {
-      return [];
+      this.nextPageTokenRefreshAt = now + PAGE_TOKEN_REFRESH_RETRY_MS;
+      return this.cachedPages.map((page) => ({ ...page }));
     }
+    this.cachedPages = pages.map((page) => ({ ...page }));
+    this.nextPageTokenRefreshAt = now + this.pageTokenRefreshIntervalMs;
     this.pageTokens.clear();
     pages.forEach((page) => {
       if (page.id && page.access_token) {
         this.pageTokens.set(page.id, page.access_token);
       }
     });
-    return pages;
+    return this.cachedPages.map((page) => ({ ...page }));
   }
 
   async _testPage(page) {
@@ -913,86 +935,23 @@ class BackendService {
     target.searchParams.set('access_token', page.access_token || '');
     try {
       await oauthClient.fetchJson(target.toString());
-      return { pageId: page.id, ok: true, message: 'Page token validated.', pageName: page.name };
-    } catch (error) {
-      const isOAuthError = Number(error?.payload?.error?.code) === 190;
-      const message = isOAuthError
-        ? 'Meta rejected this token. Reconnect Meta to refresh Page access.'
-        : (error.message || 'Validation failed.');
-      return { pageId: page.id, ok: false, message, pageName: page.name };
-    }
-  }
-
-  async fetchMetricsOverview(payload) {
-    await this.ensureReady();
-    const pageId = payload?.pageId || this.rendererState.settings?.defaultPageId || '';
-    const page = (this.rendererState.settings?.pages || []).find((entry) => entry.id === pageId) || null;
-    const days = Math.max(1, Number(payload?.days) || 28);
-    const postLimit = Math.max(1, Number(payload?.postLimit) || 12);
-    const today = new Date();
-    const publishedItems = this.rendererState.queueItems
-      .filter((item) => item.pageId === pageId && item.status === 'published')
-      .sort((a, b) => new Date(b.publishedAt || b.createdAt || 0).getTime() - new Date(a.publishedAt || a.createdAt || 0).getTime());
-
-    const daily = Array.from({ length: days }, (_, index) => {
-      const date = new Date(today);
-      date.setDate(today.getDate() - (days - index - 1));
-      const dateKey = date.toISOString().slice(0, 10);
-      const publishedThatDay = publishedItems.filter((item) => (item.publishedAt || '').slice(0, 10) === dateKey);
-      const queuedThatDay = this.rendererState.scheduleSlots.filter((slot) => (slot.scheduledAt || '').slice(0, 10) === dateKey).length;
-      const publishedCount = publishedThatDay.length;
       return {
-        date: date.toISOString(),
-        page_impressions: publishedCount * 180 + queuedThatDay * 35,
-        page_impressions_unique: publishedCount * 120 + queuedThatDay * 20,
-        page_post_engagements: publishedCount * 24 + queuedThatDay * 6
+        pageId: page.id,
+        ok: true,
+        transient: false,
+        reconnectRequired: false,
+        message: 'Page token validated.',
+        pageName: page.name
       };
-    });
-
-    const totals = daily.reduce((accumulator, row) => ({
-      page_impressions: accumulator.page_impressions + row.page_impressions,
-      page_impressions_unique: accumulator.page_impressions_unique + row.page_impressions_unique,
-      page_post_engagements: accumulator.page_post_engagements + row.page_post_engagements
-    }), {
-      page_impressions: 0,
-      page_impressions_unique: 0,
-      page_post_engagements: 0
-    });
-
-    const latest = daily[daily.length - 1] || {
-      page_impressions: 0,
-      page_impressions_unique: 0,
-      page_post_engagements: 0
-    };
-
-    const posts = publishedItems.slice(0, postLimit).map((item, index) => ({
-      createdTime: item.publishedAt || item.createdAt || new Date().toISOString(),
-      messagePreview: String(item.text || '').slice(0, 160),
-      permalinkUrl: '',
-      reactions: 18 + index * 3,
-      comments: item.firstComment ? 1 : 0,
-      shares: index % 3,
-      insights: {
-        post_impressions: 140 + index * 25,
-        post_impressions_unique: 95 + index * 18,
-        post_engaged_users: 22 + index * 4
-      }
-    }));
-
-    const summary = {
-      pageId,
-      pageName: page?.name || 'Selected Page',
-      followersCount: page ? 100 + publishedItems.length * 5 : 0,
-      fanCount: page ? 100 + publishedItems.length * 5 : 0,
-      totals,
-      latest
-    };
-
-    return {
-      summary,
-      daily,
-      posts
-    };
+    } catch (error) {
+      const status = classifyConnectionError(error);
+      return {
+        pageId: page.id,
+        ok: false,
+        ...status,
+        pageName: page.name
+      };
+    }
   }
 
   async pickMedia() {
@@ -1005,6 +964,63 @@ class BackendService {
     const comment = this.commentGenerator.randomComment();
     await this.persistCommentState();
     return { comment: comment || "" };
+  }
+
+  async publishDirectPost(payload = {}) {
+    return this._runPublisherTask(async () => {
+      await this.ensureReady();
+      await this._refreshPageTokens().catch(() => {});
+      const pageId = String(payload?.pageId || this.rendererState.settings?.defaultPageId || '').trim();
+      const text = String(payload?.text || '').trim();
+      if (!pageId) {
+        throw new Error('Choose a Page before posting.');
+      }
+      if (!text) {
+        throw new Error('Post text is required before posting.');
+      }
+
+      let directItem = normalizeQueueItem({
+        id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        origin: 'direct',
+        pageId,
+        categoryId: '',
+        type: payload?.type || 'text',
+        text,
+        mediaPaths: payload?.mediaPaths,
+        mediaPath: payload?.mediaPath || '',
+        finalMediaPaths: payload?.finalMediaPaths,
+        finalMediaPath: payload?.finalMediaPath || '',
+        firstComment: String(payload?.firstComment || '').trim(),
+        status: 'queued',
+        createdAt: new Date().toISOString(),
+        order: Date.now()
+      });
+
+      this.rendererState.queueItems.push(directItem);
+      try {
+        this.rendererState = await stateStore.saveRendererState(this.rendererState);
+        directItem = this._getQueueItemById(directItem.id);
+      } catch (error) {
+        this.rendererState.queueItems = this.rendererState.queueItems.filter((entry) => entry.id !== directItem.id);
+        throw error;
+      }
+
+      let postResult;
+      try {
+        postResult = await this._publishQueueItemLive(directItem);
+      } catch (error) {
+        directItem.status = 'failed';
+        directItem.errorMessage = error.message || 'Publish failed.';
+        this.rendererState = await stateStore.saveRendererState(this.rendererState);
+        throw error;
+      }
+
+      this._applyPublishedResult(directItem, null, postResult, new Date().toISOString());
+      await this._savePublishedStateOrThrow(directItem);
+      await this._processPendingFirstComments();
+      await this._savePublishedStateOrThrow(directItem);
+      return { ok: true, postId: directItem.publishedPostId || directItem.publishedObjectId, queueItemId: directItem.id };
+    });
   }
 
   async publishQueueItemNow(queueItemId) {
@@ -1032,20 +1048,37 @@ class BackendService {
         throw new Error(item.errorMessage);
       }
 
+      const matchingSlot = this._findMatchingDueSlotForQueueItem(item);
+      let postResult;
       try {
-        const postResult = await this._publishQueueItemLive(item);
-        this._applyPublishedResult(item, null, postResult, new Date().toISOString());
-        await this._processPendingStories();
-        await this._processPendingFirstComments();
-        this.rendererState = await stateStore.saveRendererState(this.rendererState);
-        return { ok: true, postId: item.publishedPostId };
+        postResult = await this._publishQueueItemLive(item);
       } catch (error) {
         item.status = 'failed';
         item.errorMessage = error.message || 'Publish failed.';
         this.rendererState = await stateStore.saveRendererState(this.rendererState);
         throw error;
       }
+
+      this._applyPublishedResult(item, matchingSlot, postResult, new Date().toISOString());
+      await this._savePublishedStateOrThrow(item);
+      await this._processPendingFirstComments();
+      await this._savePublishedStateOrThrow(item);
+      return { ok: true, postId: item.publishedPostId };
     });
+  }
+
+  async _savePublishedStateOrThrow(item) {
+    try {
+      this.rendererState = await stateStore.saveRendererState(this.rendererState);
+    } catch (error) {
+      const postId = item.publishedPostId || item.publishedObjectId || '';
+      const postReference = postId ? ` (${postId})` : '';
+      const persistenceError = new Error(
+        `Facebook published this post${postReference}, but Omelette could not save the confirmation. Do not publish it again. ${error.message || error}`
+      );
+      persistenceError.cause = error;
+      throw persistenceError;
+    }
   }
 
   async runPublisherNow() {
@@ -1061,7 +1094,6 @@ class BackendService {
       let failed = 0;
       let waiting = 0;
       let skippedNoContent = 0;
-      let storyRetried = 0;
       const eligibleQueueItemIds = new Set(
         this.rendererState.queueItems
           .filter((item) => ['queued', 'retrying'].includes(item.status))
@@ -1109,12 +1141,7 @@ class BackendService {
         this.rendererState = await stateStore.saveRendererState(this.rendererState);
       }
 
-      storyRetried = await this._processPendingStories();
-      if (storyRetried > 0) {
-        this.rendererState = await stateStore.saveRendererState(this.rendererState);
-      }
-
-      return { ok: true, facebookScheduled: scheduled, published: resolved, failed, waiting, skippedNoContent, commentRetried, storyRetried };
+      return { ok: true, facebookScheduled: scheduled, published: resolved, failed, waiting, skippedNoContent, commentRetried };
     });
   }
 
@@ -1160,6 +1187,21 @@ class BackendService {
 
   _getScheduleSlotById(slotId) {
     return this.rendererState.scheduleSlots.find((slot) => slot.id === slotId) || null;
+  }
+
+  _findMatchingDueSlotForQueueItem(item, nowMs = Date.now()) {
+    if (!item?.pageId || !item?.categoryId) {
+      return null;
+    }
+    return this.rendererState.scheduleSlots
+      .filter((slot) =>
+        ['scheduled', 'awaiting-content', 'retrying'].includes(slot.status) &&
+        slot.pageId === item.pageId &&
+        slot.categoryId === item.categoryId &&
+        (!slot.assignedQueueItemId || slot.assignedQueueItemId === item.id) &&
+        getSlotPublishTimestamp(slot) <= nowMs
+      )
+      .sort((a, b) => getSlotPublishTimestamp(a) - getSlotPublishTimestamp(b))[0] || null;
   }
 
   _findNextQueuedItem(pageId, categoryId, options = {}) {
@@ -1315,13 +1357,13 @@ class BackendService {
         return { changed: true, waiting: true };
       }
       if (queueItem.type === 'video') {
-        const fallback = await this._promptRegularVideoFallback(queueItem, slot, error, {
+        const fallback = await this._publishRegularVideoFallback(queueItem, slot, {
           mode: 'schedule',
           scheduledPublishTime: Math.floor(publishAtMs / 1000)
         }).catch((fallbackError) => ({ ok: false, error: fallbackError }));
         if (fallback?.ok && fallback.payload) {
           this._applyFacebookScheduledResult(queueItem, slot, fallback.payload, publishAtMs, attemptAt);
-          queueItem.errorMessage = 'Reel scheduling failed, so this was scheduled as a regular Facebook video after confirmation.';
+          queueItem.errorMessage = 'Reel scheduling failed, so this was scheduled as a regular Facebook video.';
           slot.errorMessage = queueItem.errorMessage;
           return { changed: true, scheduled: true };
         }
@@ -1351,7 +1393,6 @@ class BackendService {
     queueItem.facebookScheduledAt = attemptAt;
     queueItem.facebookScheduledPublishTime = scheduledPublishTime;
     queueItem.firstCommentStatus = queueItem.firstComment ? 'waiting-for-post' : 'none';
-    queueItem.storyStatus = queueItemSupportsStory(queueItem) ? 'waiting-for-post' : 'none';
     queueItem.errorMessage = '';
     queueItem.retryCount = 0;
     queueItem.nextRetryAt = '';
@@ -1379,14 +1420,6 @@ class BackendService {
     queueItem.nextRetryAt = '';
     queueItem.lastAttemptAt = publishedAt;
     queueItem.firstCommentStatus = queueItem.firstComment ? 'retrying' : 'none';
-    if (queueItemSupportsStory(queueItem) && queueItem.storyStatus !== 'published') {
-      queueItem.storyStatus = 'pending';
-      queueItem.storyRetryCount = 0;
-      queueItem.nextStoryRetryAt = '';
-      queueItem.storyLastError = '';
-    } else if (!queueItemSupportsStory(queueItem)) {
-      queueItem.storyStatus = 'none';
-    }
     if (slot) {
       slot.status = 'published';
       slot.assignedQueueItemId = queueItem.id;
@@ -1483,7 +1516,7 @@ class BackendService {
       try {
         return await this._publishVideoAsReel({ pageId: queueItem.pageId, token, message, mediaPath, graphVersion });
       } catch (error) {
-        const fallback = await this._promptRegularVideoFallback(queueItem, {}, error, { mode: 'publish' });
+        const fallback = await this._publishRegularVideoFallback(queueItem, {}, { mode: 'publish' });
         if (fallback?.ok && fallback.payload) {
           return fallback.payload;
         }
@@ -1523,16 +1556,9 @@ class BackendService {
     });
   }
 
-  async _promptRegularVideoFallback(queueItem, slot, reelError, options = {}) {
+  async _publishRegularVideoFallback(queueItem, slot, options = {}) {
     if (queueItem.type !== 'video') {
       return { ok: false };
-    }
-    const action = options.mode === 'schedule' ? 'schedule' : 'post';
-    const confirmed = typeof globalThis.confirm === 'function'
-      ? globalThis.confirm(`Reel ${action} failed:\n\n${reelError?.message || reelError}\n\nSubmit this video as a regular Facebook video instead?`)
-      : false;
-    if (!confirmed) {
-      return { ok: false, declined: true };
     }
     const pageId = slot.pageId || queueItem.pageId;
     const token = this.pageTokens.get(pageId);
@@ -1677,68 +1703,6 @@ class BackendService {
     queueItem.nextRetryAt = retryAt;
     queueItem.lastAttemptAt = slot.lastAttemptAt;
     return { waiting: true };
-  }
-
-  async _processPendingStories() {
-    return 0;
-  }
-
-  _shouldRetryStory(item) {
-    if (item.status !== 'published' || !queueItemSupportsStory(item)) {
-      return false;
-    }
-    if (!['pending', 'retrying', 'waiting-for-post'].includes(String(item.storyStatus || 'pending'))) {
-      return false;
-    }
-    if (!item.nextStoryRetryAt) {
-      return true;
-    }
-    return Date.parse(item.nextStoryRetryAt) <= Date.now();
-  }
-
-  async _publishStoryForQueueItem(item, accessToken) {
-    const graphVersion = this.rendererState.settings?.graphVersion || 'v22.0';
-    const mediaPath = getPrimaryFinalMediaPath(item);
-    if (!mediaPath) {
-      throw new Error('Story publishing requires image or video media.');
-    }
-    if (item.type === 'image') {
-      const upload = await oauthClient.uploadPhotoAttachment({
-        pageId: item.pageId,
-        accessToken,
-        filePath: mediaPath,
-        graphVersion
-      });
-      const photoId = String(upload?.id || upload?.post_id || '').trim();
-      if (!photoId) {
-        throw new Error('Facebook did not return a photo ID for the Story upload.');
-      }
-      return oauthClient.publishPhotoStory({
-        pageId: item.pageId,
-        accessToken,
-        photoId,
-        graphVersion
-      });
-    }
-    if (item.type === 'video') {
-      const session = await oauthClient.startVideoStoryUpload({
-        pageId: item.pageId,
-        accessToken,
-        graphVersion
-      });
-      await oauthClient.uploadReelVideo({
-        uploadUrl: session.uploadUrl,
-        accessToken,
-        filePath: mediaPath
-      });
-      return oauthClient.finishVideoStoryUpload({
-        pageId: item.pageId,
-        accessToken,
-        videoId: session.videoId,
-        graphVersion
-      });
-    }
-    throw new Error('Story publishing is only available for image or video posts.');
   }
 
   async _processPendingFirstComments() {

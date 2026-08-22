@@ -30,6 +30,15 @@
       </section>
 
       <section class="panel">
+        <h2>Page indicators are waiting after Windows starts</h2>
+        <ul>
+          <li>A neutral indicator means Omelette is waiting for Wi-Fi, VPN, DNS, or Meta and will retry automatically.</li>
+          <li>Do not reconnect Meta for a neutral indicator; it should become green when the connection is available.</li>
+          <li>A red indicator means Meta rejected the stored token. Use <strong>Reconnect Meta</strong> only in that case.</li>
+        </ul>
+      </section>
+
+      <section class="panel">
         <h2>A scheduled slot did not post</h2>
         <ul>
           <li>Check whether the slot is marked <code>failed</code>, <code>retrying</code>, <code>awaiting-content</code>, or <code>facebook-scheduled</code>.</li>
@@ -46,15 +55,6 @@
           <li>Check the archive folder path in Settings if archive mode is enabled.</li>
           <li>Make sure the machine can read from the source path and write to the archive path.</li>
           <li>If you used move mode, remember the original file may have been relocated into the archive.</li>
-        </ul>
-      </section>
-
-      <section class="panel">
-        <h2>Reply Manager is empty</h2>
-        <ul>
-          <li>Reconnect Meta if the token is stale.</li>
-          <li>Confirm the selected Pages are still enabled in Settings.</li>
-          <li>Refresh the comments view after checking connection status.</li>
         </ul>
       </section>
 

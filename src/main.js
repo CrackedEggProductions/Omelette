@@ -5,6 +5,7 @@ const path = require('path');
 const { configureElectronUserData } = require('./shared/data-paths');
 const { buildArchiveRuntimeSettings } = require('./shared/archive-settings');
 const { assertArchiveDirectoryContentsSafe } = require('./backend/archive-safety');
+const { invokeBackendMethod } = require('./backend/ipc-methods');
 const stateStore = require('./backend/state-store');
 const BackendService = require('./backend/service');
 
@@ -17,7 +18,6 @@ if (!hasSingleInstanceLock) {
 
 let mainWindow = null;
 let devLogWindow = null;
-let replyManagerWindow = null;
 let helpWindow = null;
 let tray = null;
 let backendService = null;
@@ -32,40 +32,6 @@ const HELP_PAGES = {
   privacy: { file: 'privacy-and-data.html', title: 'Omelette Help | Privacy and Data' },
   releaseNotes: { file: 'release-notes.html', title: 'Omelette Help | Release Notes' }
 };
-
-const BACKEND_METHODS = Object.freeze({
-  loadState: (backend) => backend.loadState(),
-  saveState: (backend, state) => backend.saveState(state),
-  exportBackup: (backend) => backend.exportBackup(),
-  importBackup: (backend, backupPath) => backend.importBackup(backupPath),
-  runPublisherNow: (backend) => backend.runPublisherNow(),
-  publishQueueItemNow: (backend, queueItemId) => backend.publishQueueItemNow(queueItemId),
-  getCommentsState: (backend) => backend.getCommentsState(),
-  refreshCommentsNow: (backend) => backend.refreshCommentsNow(),
-  saveCommentsSettings: (backend, settings) => backend.saveCommentsSettings(settings),
-  sendCommentReply: (backend, commentId, message) => backend.sendCommentReply(commentId, message),
-  updateCommentStatus: (backend, commentId, status) => backend.updateCommentStatus(commentId, status),
-  dismissAllOpenComments: (backend) => backend.dismissAllOpenComments(),
-  moderateComment: (backend, commentId, action, options) => backend.moderateComment(commentId, action, options),
-  testConnection: (backend) => backend.testConnection(),
-  testAllConnections: (backend) => backend.testAllConnections(),
-  fetchMetricsOverview: (backend, payload) => backend.fetchMetricsOverview(payload),
-  generateComment: (backend, payload) => backend.generateComment(payload),
-  'onboarding.configure': (backend, payload) => backend.configureOnboarding(payload),
-  'onboarding.startWizard': (backend, payload) => backend.startOnboardingWizard(payload),
-  'onboarding.fetchPages': (backend) => backend.fetchPageList(),
-  'onboarding.saveSelection': (backend, payload) => backend.saveOnboardingPageSelection(payload),
-  'onboarding.getConfig': (backend) => backend.getOnboardingConfig(),
-  'onboarding.getDiagnostics': (backend) => backend.getOnboardingDiagnostics(),
-  'commentGenerator.getFields': (backend) => backend.getCommentFields(),
-  'commentGenerator.addField': (backend, name, entries) => backend.addCommentField(name, entries),
-  'commentGenerator.updateField': (backend, fieldId, updates) => backend.updateCommentField(fieldId, updates),
-  'commentGenerator.removeField': (backend, fieldId) => backend.removeCommentField(fieldId),
-  'commentGenerator.moveField': (backend, fieldId, direction) => backend.moveCommentField(fieldId, direction),
-  'commentGenerator.addEntry': (backend, fieldId, entry) => backend.addCommentEntry(fieldId, entry),
-  'commentGenerator.updateEntry': (backend, fieldId, entryId, updates) => backend.updateCommentEntry(fieldId, entryId, updates),
-  'commentGenerator.removeEntry': (backend, fieldId, entryId) => backend.removeCommentEntry(fieldId, entryId)
-});
 
 function getBackendService() {
   if (!backendService) {
@@ -534,33 +500,6 @@ function createTray() {
   return tray;
 }
 
-function createReplyManagerWindow() {
-  if (replyManagerWindow && !replyManagerWindow.isDestroyed()) {
-    replyManagerWindow.show();
-    replyManagerWindow.focus();
-    return replyManagerWindow;
-  }
-  replyManagerWindow = new BrowserWindow({
-    width: 1180,
-    height: 760,
-    title: 'Omelette Reply Manager',
-    icon: resolveAppIconPath(),
-    webPreferences: {
-      preload: path.join(__dirname, '../preload.js'),
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      devTools: false
-    }
-  });
-  hardenWindowNavigation(replyManagerWindow);
-  replyManagerWindow.loadFile(path.join(__dirname, 'reply-manager.html'));
-  replyManagerWindow.on('closed', () => {
-    replyManagerWindow = null;
-  });
-  return replyManagerWindow;
-}
-
 function getBasicArchiveDirectory() {
   return path.join(app.getPath('userData'), 'Archive');
 }
@@ -883,18 +822,8 @@ ipcMain.handle('archive:select-directory', (event, currentDirectory = '') => {
 ipcMain.handle('archive:get-info', async (_event, archiveOptions = {}) => getArchiveInfo(archiveOptions));
 ipcMain.handle('archive:clear', async (_event, archiveOptions = {}) => clearArchive(archiveOptions));
 ipcMain.handle('backend:invoke', async (_event, methodName, args = []) => {
-  const handler = BACKEND_METHODS[String(methodName || '')];
-  if (!handler) {
-    throw new Error(`Unsupported backend method: ${methodName || '(empty)'}`);
-  }
-  const safeArgs = Array.isArray(args) ? args : [];
-  return handler(getBackendService(), ...safeArgs);
+  return invokeBackendMethod(getBackendService(), methodName, args);
 });
-ipcMain.handle('reply-manager:open-window', () => {
-  createReplyManagerWindow();
-  return { ok: true };
-});
-
 installDevLogMirrors();
 process.on('uncaughtException', (error) => {
   appendDevLog('error', 'Uncaught exception', error?.stack || error?.message || String(error));

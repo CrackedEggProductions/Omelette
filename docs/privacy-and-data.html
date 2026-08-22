@@ -27,6 +27,10 @@
             <td>Theme, default Page, archive preferences, recent emoji, most-used emoji counts, and other local UI state.</td>
           </tr>
           <tr>
+            <th>Meta credentials</th>
+            <td>Tokens and app secrets are encrypted with Electron safe storage. Omelette refuses to write them when secure storage is unavailable.</td>
+          </tr>
+          <tr>
             <th>Queue and schedule state</th>
             <td>Categories, scheduled slots, queued posts, first comments, and publish status history used by Omelette.</td>
           </tr>
@@ -43,8 +47,6 @@
           <li>Authentication requests during onboarding.</li>
           <li>Page lookups and Page-selection diagnostics.</li>
           <li>Post publish or schedule requests for queued items.</li>
-          <li>Metrics requests when the metrics screen is refreshed.</li>
-          <li>Reply-management actions such as reply, hide, delete, block, or react.</li>
         </ul>
       </section>
 

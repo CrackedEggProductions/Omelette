@@ -7,6 +7,8 @@
     root.OmeletteSettingsController = api;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function createSettingsControllerApi() {
+  const PAGE_STATUS_RETRY_DELAY_MS = 5_000;
+
   function createSettingsController(dependencies) {
     const {
       archiveController,
@@ -19,6 +21,13 @@
       state,
       windowObject = typeof window !== 'undefined' ? window : {}
     } = dependencies;
+    const setTimeoutFn = typeof windowObject.setTimeout === 'function'
+      ? windowObject.setTimeout.bind(windowObject)
+      : null;
+    const clearTimeoutFn = typeof windowObject.clearTimeout === 'function'
+      ? windowObject.clearTimeout.bind(windowObject)
+      : null;
+    let pageStatusRetryTimer = null;
 
     function escapeHtml(value) {
       return String(value ?? '')
@@ -101,7 +110,9 @@
       if ((!Array.isArray(wizard.availablePages) || wizard.availablePages.length === 0) && Array.isArray(state.data.settings.pages) && state.data.settings.pages.length) {
         syncOnboardingWizard(state.data.settings.pages, wizard.statuses || []);
       }
-      const configured = true;
+      const configured = typeof wizard.diagnostics?.appConfigured === 'boolean'
+        ? wizard.diagnostics.appConfigured
+        : Boolean(state.data.settings.appId);
       const hasPages = wizard.availablePages.length > 0;
       const verifiedPages = (wizard.statuses || []).filter((status) => status.ok).length;
       const needsReconnect = Boolean(wizard.diagnostics?.needsReconnect);
@@ -111,9 +122,11 @@
           : 'Meta onboarding not started.';
       }
       if (elements.startOnboardingButton) {
-        elements.startOnboardingButton.textContent = hasPages || (needsReconnect && wizard.diagnostics?.hasUserToken)
+        elements.startOnboardingButton.textContent = needsReconnect
           ? 'Reconnect Meta'
-          : 'Connect to Facebook';
+          : hasPages
+            ? 'Manage Meta Connection'
+            : 'Connect to Facebook';
       }
       if (elements.retestOnboardingButton) {
         elements.retestOnboardingButton.style.display = hasPages ? '' : 'none';
@@ -182,7 +195,7 @@
               const isDefault = wizard.defaultPageId === page.id;
               const status = statusByPageId.get(page.id);
               const statusLabel = status
-                ? `${status.ok ? 'Connected' : 'Needs attention'}: ${status.message}`
+                ? `${status.ok ? 'Connected' : status.transient ? 'Retrying' : status.reconnectRequired ? 'Reconnect required' : 'Needs attention'}: ${status.message}`
                 : 'Not tested yet.';
               return `
                 <label class="onboarding-page-row">
@@ -230,24 +243,62 @@
       }
     }
 
+    function clearPageStatusRetry() {
+      if (pageStatusRetryTimer !== null && clearTimeoutFn) {
+        clearTimeoutFn(pageStatusRetryTimer);
+      }
+      pageStatusRetryTimer = null;
+    }
+
+    function schedulePageStatusRetry() {
+      if (!setTimeoutFn || pageStatusRetryTimer !== null) {
+        return;
+      }
+      pageStatusRetryTimer = setTimeoutFn(() => {
+        pageStatusRetryTimer = null;
+        refreshPageStatuses().catch(() => {});
+      }, PAGE_STATUS_RETRY_DELAY_MS);
+    }
+
     async function refreshPageStatuses() {
+      let snapshot = null;
       try {
-        const { results, pages } = await windowObject.schedulerApi.testAllConnections();
-        state.pageStatuses = new Map(results.map((result) => [result.pageId, result]));
-        syncOnboardingWizard(pages, results);
+        snapshot = await windowObject.schedulerApi.testAllConnections();
+        const { results, pages } = snapshot;
+        const displayResults = results.map((result) => {
+          const previous = state.pageStatuses.get(result.pageId);
+          if (!result.transient || !previous?.ok) {
+            return result;
+          }
+          return {
+            ...previous,
+            transient: true,
+            stale: true,
+            message: `Last validated successfully. ${result.message}`
+          };
+        });
+        state.pageStatuses = new Map(displayResults.map((result) => [result.pageId, result]));
+        syncOnboardingWizard(pages, displayResults);
         if (Array.isArray(pages)) {
           state.data.settings.pages = pages;
           if (!state.data.settings.defaultPageId && pages.length > 0) {
             state.data.settings.defaultPageId = pages[0].id;
           }
         }
+        if (results.some((result) => result.transient)) {
+          schedulePageStatusRetry();
+        } else {
+          clearPageStatusRetry();
+        }
       } catch {
         state.pageStatuses = new Map();
         setBannerStatusMessage('Connection test could not run.');
+        schedulePageStatusRetry();
       }
       renderPageStatusBanner();
       renderOnboardingWizard();
       render();
+      return snapshot;
     }
 
     async function loadOnboardingDiagnostics() {

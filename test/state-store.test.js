@@ -180,6 +180,25 @@ test('state store writes rolling backup snapshots when renderer state changes', 
   });
 });
 
+test('state store skips disk and backup writes when normalized state is unchanged', async () => {
+  await withTempStore(async (tempRoot) => {
+    const stateStore = loadStateStore(tempRoot);
+    const renderer = await stateStore.loadRendererState();
+    const statePath = path.join(tempRoot, 'config', 'omelette-state.json');
+    const backupDir = path.join(tempRoot, 'config', 'backups');
+    const beforeState = await fs.stat(statePath);
+    const beforeBackups = (await fs.readdir(backupDir)).filter((name) => name.endsWith('.json'));
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await stateStore.saveRendererState(renderer);
+
+    const afterState = await fs.stat(statePath);
+    const afterBackups = (await fs.readdir(backupDir)).filter((name) => name.endsWith('.json'));
+    assert.equal(afterState.mtimeMs, beforeState.mtimeMs);
+    assert.deepEqual(afterBackups.sort(), beforeBackups.sort());
+  });
+});
+
 test('state store restores the latest valid backup when the live state file is corrupted', async () => {
   await withTempStore(async (tempRoot) => {
     const stateStore = loadStateStore(tempRoot);
