@@ -1,16 +1,21 @@
 {
   "name": "omelette-scheduler",
-  "version": "0.5.13",
+  "version": "0.7.6",
   "description": "Framework for the Omelette release: onboarding tokens and Comment Generator.",
   "main": "src/main.js",
+  "desktopName": "omelette.desktop",
   "scripts": {
     "start": "electron .",
     "build:win": "electron-packager . Omelette --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=build/icon.ico",
     "build:icons": "python scripts/generate-icons.py",
     "dist": "node scripts/run-electron-builder.js --win nsis",
-    "check": "node --check src/main.js && node --check preload.js && node --check src/app.js && node --check src/archive-ui.js && node --check src/archive-controller.js && node --check src/calendar-utils.js && node --check src/calendar-view.js && node --check src/comment-generator-controller.js && node --check src/media-preview.js && node --check src/settings-controller.js && node --check src/shared/archive-settings.js && node --check src/backend/archive-safety.js && node --check src/backend/ipc-methods.js && node --check src/backend/publish-policy.js && node --check src/backend/service.js && node --check src/backend/state-store.js && node --check modules/comment-generator/comment-schema.js && node --check modules/onboarding/configStore.js && node --check modules/onboarding/token-manager.js && node --check modules/onboarding/oauth-client.js",
+    "dist:linux": "node scripts/build-linux.js",
+    "check": "node --check src/main.js && node --check preload.js && node --check src/app.js && node --check src/archive-ui.js && node --check src/archive-controller.js && node --check src/calendar-utils.js && node --check src/calendar-view.js && node --check src/comment-generator-controller.js && node --check src/media-preview.js && node --check src/settings-controller.js && node --check src/shared/ipc-security.js && node --check src/shared/archive-file-naming.js && node --check src/shared/archive-settings.js && node --check src/backend/archive-safety.js && node --check src/backend/hosted-response.js && node --check src/backend/hosted-comment-client.js && node --check src/backend/hosted-post-client.js && node --check src/backend/ipc-methods.js && node --check src/backend/publish-policy.js && node --check src/backend/service.js && node --check src/backend/state-store.js && node --check modules/comment-generator/comment-schema.js && node --check modules/onboarding/configStore.js && node --check modules/onboarding/token-manager.js && node --check modules/onboarding/oauth-client.js && node --check worker/src/entry.js && node --check worker/src/index.js && node --check worker/src/media-store.js && node --check worker/src/meta-client.js && node --check worker/src/post-api.js && node --check worker/src/post-job.js && node --check worker/src/post-recurrence.js && node --check worker/src/post-repository.js && node --check worker/src/post-routes.js && node --check worker/src/post-workflow-core.js && node --check worker/src/post-workflow.js && node --check worker/src/reconciler.js && node --check worker/src/repository.js && node --check worker/src/security.js",
     "test": "node --test --experimental-test-isolation=none --test-concurrency=1",
-    "verify": "npm run check && npm test"
+    "check:linux": "node --check scripts/build-linux.js && node --check src/shared/linux-autostart.js",
+    "verify": "npm run check && npm run check:linux && npm test",
+    "verify:ui": "node scripts/verify-ui.js",
+    "verify:worker": "node scripts/verify-worker.cjs"
   },
   "keywords": [
     "omelette",
@@ -29,9 +34,10 @@
     "url": "https://github.com/CrackedEggProductions/Omelette/issues"
   },
   "devDependencies": {
-    "electron": "^41.3.0",
-    "electron-builder": "^26.0.12",
-    "electron-packager": "^17.1.2"
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "electron-packager": "^17.1.2",
+    "wrangler": "^4.166.0"
   },
   "build": {
     "appId": "com.crackedegg.omelette",
@@ -43,14 +49,17 @@
       "src/**/*",
       "!src/config/**/*",
       "modules/**/*",
-      "build/*.ico"
+      "build/*.ico",
+      "build/*.png",
+      "!**/*.bak-*"
     ],
     "extraResources": [
       {
         "from": "build",
         "to": "build",
         "filter": [
-          "*.ico"
+          "*.ico",
+          "*.png"
         ]
       }
     ],
@@ -70,6 +79,20 @@
       ],
       "icon": "build/icon.ico"
     },
+    "linux": {
+      "target": ["deb"],
+      "executableName": "omelette",
+      "category": "Office",
+      "icon": "build/icon.png"
+    },
+    "deb": {
+      "maintainer": "Cracked Egg Productions <auntie@crackedeggproductions.net>",
+      "depends": [
+        "libgtk-3-0t64", "libnotify4", "libnss3", "libxss1", "libxtst6",
+        "xdg-utils", "libatspi2.0-0t64", "libuuid1", "libsecret-1-0",
+        "libasound2t64", "libgbm1"
+      ]
+    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
@@ -81,6 +104,6 @@
     }
   },
   "overrides": {
-    "@xmldom/xmldom": "0.8.13"
+    "@xmldom/xmldom": "0.8.15"
   }
 }

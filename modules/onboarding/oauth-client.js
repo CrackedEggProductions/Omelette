@@ -11,19 +11,38 @@ try {
   ({ shell: electronShell } = require('electron'));
 } catch {}
 
-const FB_API_VERSION = 'v16.0';
+const FB_API_VERSION = 'v26.0';
 const LOGIN_ENDPOINT = `https://www.facebook.com/${FB_API_VERSION}/dialog/oauth`;
 const TOKEN_ENDPOINT = `https://graph.facebook.com/${FB_API_VERSION}/oauth/access_token`;
 const PAGE_LIST_ENDPOINT = `https://graph.facebook.com/${FB_API_VERSION}/me/accounts`;
+const GRAPH_RATE_LIMIT_HEADER_NAMES = [
+  'x-app-usage',
+  'x-page-usage',
+  'x-business-use-case-usage',
+  'retry-after'
+];
 
 const DEFAULT_SCOPES = [
   'pages_show_list',
   'pages_read_engagement',
   'pages_manage_posts',
   'pages_manage_engagement',
+  'pages_manage_metadata',
   'business_management'
 ];
-const DEFAULT_REDIRECT_URI = 'https://omelette-auth.rochelle-0c9.workers.dev/omelette/auth/callback';
+const LIVE_REDIRECT_URI = 'https://omelette-auth.rochelle-0c9.workers.dev/omelette/auth/callback';
+const redirectOverride = typeof process !== 'undefined'
+  ? String(process.env.OMELETTE_HOSTED_REDIRECT_URI || '').trim()
+  : '';
+const DEFAULT_REDIRECT_URI = (() => {
+  if (!redirectOverride) return LIVE_REDIRECT_URI;
+  try {
+    const target = new URL(redirectOverride);
+    return target.protocol === 'https:' ? target.toString() : LIVE_REDIRECT_URI;
+  } catch {
+    return LIVE_REDIRECT_URI;
+  }
+})();
 const DEFAULT_LOCAL_HANDOFF_URI = 'http://localhost:45120/omelette-auth-complete';
 const DEFAULT_HTTP_TIMEOUT_MS = 30_000;
 const UPLOAD_HTTP_TIMEOUT_MS = 5 * 60_000;
@@ -137,6 +156,14 @@ function deriveHostedConfigUrl(redirectUri = DEFAULT_REDIRECT_URI) {
   return `${parsed.origin}/omelette/auth/config`;
 }
 
+function deriveHostedPageSelectionUrl(redirectUri, connectionId) {
+  const parsed = new URL(redirectUri || DEFAULT_REDIRECT_URI);
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Hosted Page selection requires an HTTPS Worker URL.');
+  }
+  return `${parsed.origin}/omelette/connections/${encodeURIComponent(connectionId)}/pages`;
+}
+
 async function fetchHostedConfig({ redirectUri = DEFAULT_REDIRECT_URI } = {}) {
   return fetchJson(deriveHostedConfigUrl(redirectUri));
 }
@@ -148,6 +175,26 @@ async function redeemHostedHandoff({ redirectUri, handoff, state }) {
     state
   });
   return sendFormRequest(target, params);
+}
+
+async function syncHostedPageSelection({ redirectUri, connectionId, connectionSecret, pageIds = [] }) {
+  const normalizedIds = [...new Set((Array.isArray(pageIds) ? pageIds : []).map((value) => String(value || '').trim()).filter(Boolean))];
+  if (!connectionId || !connectionSecret || !normalizedIds.length) {
+    throw new Error('Hosted Page selection requires a connection and at least one Page.');
+  }
+  const target = deriveHostedPageSelectionUrl(redirectUri, connectionId);
+  const body = Buffer.from(JSON.stringify({ pageIds: normalizedIds }), 'utf8');
+  return sendJsonRequest(target, {
+    method: 'PUT',
+    body,
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${connectionSecret}`,
+      'Content-Type': 'application/json',
+      'Content-Length': body.length,
+      'X-Omelette-Connection': connectionId
+    }
+  });
 }
 
 function createHttpTimeoutError(timeoutMs) {
@@ -169,10 +216,68 @@ function parseJsonPayload(buffer) {
   return JSON.parse(buffer.toString('utf8'));
 }
 
-function buildGraphApiError(response, payload) {
+function normalizeMetaNumber(value) {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+  const normalized = Number(value);
+  return Number.isFinite(normalized) ? normalized : null;
+}
+
+function normalizeHeaders(headers) {
+  if (!headers || typeof headers !== 'object') {
+    return {};
+  }
+  return Object.entries(headers).reduce((result, [key, value]) => {
+    if (!key) {
+      return result;
+    }
+    result[String(key).toLowerCase()] = Array.isArray(value)
+      ? value.map((entry) => String(entry)).join(', ')
+      : String(value ?? '');
+    return result;
+  }, {});
+}
+
+function extractHeaders(headers, keys = []) {
+  const normalized = normalizeHeaders(headers);
+  return keys.reduce((result, key) => {
+    if (normalized[key]) {
+      result[key] = normalized[key];
+    }
+    return result;
+  }, {});
+}
+
+function redactSensitiveUrl(url) {
+  if (!url) {
+    return '';
+  }
+  const target = new URL(url);
+  ['access_token', 'client_secret', 'fb_exchange_token'].forEach((name) => {
+    if (target.searchParams.has(name)) {
+      target.searchParams.set(name, '<redacted>');
+    }
+  });
+  return target.toString();
+}
+
+function buildGraphApiError(response, payload, requestMeta = {}) {
+  const graphError = payload?.error || {};
+  const responseHeaders = normalizeHeaders(response?.headers);
   const error = new Error(payload?.error?.message || `Facebook API ${response.statusCode}`);
   error.payload = payload;
   error.statusCode = response.statusCode;
+  error.graphCode = normalizeMetaNumber(graphError.code);
+  error.graphSubcode = normalizeMetaNumber(graphError.error_subcode);
+  error.isTransient = graphError.is_transient === true;
+  error.fbTraceId = String(graphError.fbtrace_id || '').trim();
+  error.responseHeaders = responseHeaders;
+  error.rateLimitHeaders = extractHeaders(responseHeaders, GRAPH_RATE_LIMIT_HEADER_NAMES);
+  error.request = {
+    method: String(requestMeta.method || 'GET').toUpperCase(),
+    url: redactSensitiveUrl(requestMeta.url)
+  };
   return error;
 }
 
@@ -224,7 +329,7 @@ function sendJsonRequest(url, {
             return fail(error);
           }
           if (response.statusCode >= 400 || payload.error) {
-            return fail(buildGraphApiError(response, payload));
+            return fail(buildGraphApiError(response, payload, { method, url: parsed.toString() }));
           }
           settled = true;
           resolve(payload);
@@ -306,9 +411,10 @@ function sendMultipartRequest(url, fields = {}, files = []) {
   });
 }
 
-function sendBinaryRequest(url, { accessToken, filePath } = {}) {
+function sendBinaryRequest(url, { accessToken, filePath, beforeDispatch } = {}) {
   return new Promise((resolve, reject) => {
     fs.promises.readFile(filePath).then((fileBuffer) => {
+      beforeDispatch?.();
       resolve(sendJsonRequest(url, {
         method: 'POST',
         body: fileBuffer,
@@ -325,16 +431,17 @@ function sendBinaryRequest(url, { accessToken, filePath } = {}) {
   });
 }
 
-async function publishFeed({ pageId, accessToken, message, graphVersion }) {
+async function publishFeed({ beforeDispatch, pageId, accessToken, message, graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/feed`);
   const params = new URLSearchParams({
     access_token: accessToken,
     message
   });
+  beforeDispatch?.();
   return sendFormRequest(target.toString(), params);
 }
 
-async function scheduleFeed({ pageId, accessToken, message, scheduledPublishTime, graphVersion }) {
+async function scheduleFeed({ beforeDispatch, pageId, accessToken, message, scheduledPublishTime, graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/feed`);
   const params = new URLSearchParams({
     access_token: accessToken,
@@ -342,12 +449,14 @@ async function scheduleFeed({ pageId, accessToken, message, scheduledPublishTime
     published: 'false',
     scheduled_publish_time: String(scheduledPublishTime)
   });
+  beforeDispatch?.();
   return sendFormRequest(target.toString(), params);
 }
 
-async function publishPhoto({ pageId, accessToken, caption, filePath, graphVersion }) {
+async function publishPhoto({ beforeDispatch, pageId, accessToken, caption, filePath, graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/photos`);
   const fileBuffer = await fs.promises.readFile(filePath);
+  beforeDispatch?.();
   return sendMultipartRequest(
     target.toString(),
     {
@@ -366,9 +475,10 @@ async function publishPhoto({ pageId, accessToken, caption, filePath, graphVersi
   );
 }
 
-async function schedulePhoto({ pageId, accessToken, caption, filePath, scheduledPublishTime, graphVersion }) {
+async function schedulePhoto({ beforeDispatch, pageId, accessToken, caption, filePath, scheduledPublishTime, graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/photos`);
   const fileBuffer = await fs.promises.readFile(filePath);
+  beforeDispatch?.();
   return sendMultipartRequest(
     target.toString(),
     {
@@ -388,9 +498,10 @@ async function schedulePhoto({ pageId, accessToken, caption, filePath, scheduled
   );
 }
 
-async function uploadPhotoAttachment({ pageId, accessToken, filePath, graphVersion }) {
+async function uploadPhotoAttachment({ beforeDispatch, pageId, accessToken, filePath, graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/photos`);
   const fileBuffer = await fs.promises.readFile(filePath);
+  beforeDispatch?.();
   return sendMultipartRequest(
     target.toString(),
     {
@@ -408,7 +519,7 @@ async function uploadPhotoAttachment({ pageId, accessToken, filePath, graphVersi
   );
 }
 
-async function scheduleMultiPhotoFeed({ pageId, accessToken, message, photoIds = [], scheduledPublishTime, graphVersion }) {
+async function scheduleMultiPhotoFeed({ beforeDispatch, pageId, accessToken, message, photoIds = [], scheduledPublishTime, graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/feed`);
   const params = new URLSearchParams({
     access_token: accessToken,
@@ -419,10 +530,11 @@ async function scheduleMultiPhotoFeed({ pageId, accessToken, message, photoIds =
   photoIds.forEach((photoId, index) => {
     params.append(`attached_media[${index}]`, JSON.stringify({ media_fbid: photoId }));
   });
+  beforeDispatch?.();
   return sendFormRequest(target.toString(), params);
 }
 
-async function publishMultiPhotoFeed({ pageId, accessToken, message, photoIds = [], graphVersion }) {
+async function publishMultiPhotoFeed({ beforeDispatch, pageId, accessToken, message, photoIds = [], graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/feed`);
   const params = new URLSearchParams({
     access_token: accessToken,
@@ -431,15 +543,17 @@ async function publishMultiPhotoFeed({ pageId, accessToken, message, photoIds = 
   photoIds.forEach((photoId, index) => {
     params.append(`attached_media[${index}]`, JSON.stringify({ media_fbid: photoId }));
   });
+  beforeDispatch?.();
   return sendFormRequest(target.toString(), params);
 }
 
-async function startReelUpload({ pageId, accessToken, graphVersion }) {
+async function startReelUpload({ beforeDispatch, pageId, accessToken, graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/video_reels`);
   const params = new URLSearchParams({
     access_token: accessToken,
     upload_phase: 'start'
   });
+  beforeDispatch?.();
   const payload = await sendFormRequest(target.toString(), params);
   const videoId = String(payload.video_id || payload.id || '').trim();
   const uploadUrl = String(payload.upload_url || '').trim();
@@ -449,11 +563,11 @@ async function startReelUpload({ pageId, accessToken, graphVersion }) {
   return { videoId, uploadUrl };
 }
 
-async function uploadReelVideo({ uploadUrl, accessToken, filePath }) {
-  return sendBinaryRequest(uploadUrl, { accessToken, filePath });
+async function uploadReelVideo({ beforeDispatch, uploadUrl, accessToken, filePath }) {
+  return sendBinaryRequest(uploadUrl, { accessToken, filePath, beforeDispatch });
 }
 
-async function finishReelUpload({ pageId, accessToken, videoId, description, videoState = 'PUBLISHED', scheduledPublishTime, graphVersion }) {
+async function finishReelUpload({ beforeDispatch, pageId, accessToken, videoId, description, videoState = 'PUBLISHED', scheduledPublishTime, graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/video_reels`);
   const params = new URLSearchParams({
     access_token: accessToken,
@@ -465,6 +579,7 @@ async function finishReelUpload({ pageId, accessToken, videoId, description, vid
   if (scheduledPublishTime) {
     params.set('scheduled_publish_time', String(scheduledPublishTime));
   }
+  beforeDispatch?.();
   const payload = await sendFormRequest(target.toString(), params);
   return {
     ...payload,
@@ -473,7 +588,7 @@ async function finishReelUpload({ pageId, accessToken, videoId, description, vid
   };
 }
 
-async function publishRegularVideo({ pageId, accessToken, description, filePath, scheduledPublishTime, graphVersion }) {
+async function publishRegularVideo({ beforeDispatch, pageId, accessToken, description, filePath, scheduledPublishTime, graphVersion }) {
   const target = graphUrl(graphVersion, `${pageId}/videos`);
   const fileBuffer = await fs.promises.readFile(filePath);
   const fields = {
@@ -484,6 +599,7 @@ async function publishRegularVideo({ pageId, accessToken, description, filePath,
     fields.published = 'false';
     fields.scheduled_publish_time = String(scheduledPublishTime);
   }
+  beforeDispatch?.();
   return sendMultipartRequest(
     target.toString(),
     fields,
@@ -498,13 +614,25 @@ async function publishRegularVideo({ pageId, accessToken, description, filePath,
   );
 }
 
-async function createComment({ objectId, accessToken, message }) {
-  const target = new URL(`https://graph.facebook.com/${FB_API_VERSION}/${objectId}/comments`);
+async function createComment({ beforeDispatch, objectId, accessToken, message, graphVersion }) {
+  const target = graphUrl(graphVersion, `${objectId}/comments`);
   const params = new URLSearchParams({
     access_token: accessToken,
     message
   });
+  beforeDispatch?.();
   return sendFormRequest(target.toString(), params);
+}
+
+async function lookupPost({ objectId, postId, accessToken, fields, graphVersion, extraParams = {} }) {
+  const resolvedObjectId = String(postId || objectId || '').trim();
+  return lookupObject({
+    objectId: resolvedObjectId,
+    accessToken,
+    fields: fields || 'id,message,created_time,is_published,scheduled_publish_time,permalink_url',
+    graphVersion,
+    extraParams
+  });
 }
 
 async function lookupObject({ objectId, accessToken, fields, graphVersion, extraParams = {} }) {
@@ -521,15 +649,107 @@ async function lookupObject({ objectId, accessToken, fields, graphVersion, extra
   return fetchJson(target.toString());
 }
 
-async function fetchPagePosts({ pageId, accessToken, fields, limit = 25, since, graphVersion }) {
+// Follow opaque cursors on the original endpoint; never forward a token to paging.next.
+async function fetchPostPages(target, maxPages = 1) {
+  const pageLimit = Math.max(1, Math.min(4, Number(maxPages) || 1));
+  const data = [];
+  const seen = new Set();
+  let payload = {};
+  for (let page = 0; page < pageLimit; page += 1) {
+    payload = await fetchJson(target.toString());
+    if (!Array.isArray(payload?.data)) {
+      throw Object.assign(new Error('Facebook returned an invalid post list.'), { code: 'OMELETTE_POST_SCAN_INVALID' });
+    }
+    data.push(...payload.data.slice(0, 50));
+    const hasMore = Boolean(payload.paging?.next) || payload.data.length > 50;
+    if (!hasMore) return { ...payload, data, scanIncomplete: false };
+    const after = payload.paging?.cursors?.after;
+    if (typeof after !== 'string' || !after || after.length > 4096 || seen.has(after) || payload.data.length > 50) break;
+    seen.add(after);
+    target.searchParams.set('after', after);
+  }
+  return { ...payload, data, scanIncomplete: true };
+}
+
+async function fetchPagePosts({ pageId, accessToken, fields, limit = 25, since, graphVersion, maxPages = 1 }) {
   const target = graphUrl(graphVersion, `${pageId}/posts`);
   target.searchParams.set('access_token', accessToken);
   target.searchParams.set('fields', fields || 'id,message,created_time');
-  target.searchParams.set('limit', String(limit));
+  target.searchParams.set('limit', String(Math.max(1, Math.min(50, Number(limit) || 25))));
   if (since) {
     target.searchParams.set('since', String(since));
   }
+  return fetchPostPages(target, maxPages);
+}
+
+async function fetchScheduledPosts({ pageId, accessToken, fields, limit = 25, since, until, graphVersion, extraParams = {}, maxPages = 1 }) {
+  const target = graphUrl(graphVersion, `${pageId}/scheduled_posts`);
+  target.searchParams.set('access_token', accessToken);
+  target.searchParams.set('fields', fields || 'id,message,created_time,scheduled_publish_time,is_published,permalink_url');
+  target.searchParams.set('limit', String(Math.max(1, Math.min(50, Number(limit) || 25))));
+  if (since) {
+    target.searchParams.set('since', String(since));
+  }
+  if (until) {
+    target.searchParams.set('until', String(until));
+  }
+  Object.entries(extraParams || {}).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      target.searchParams.set(key, String(value));
+    }
+  });
+  return fetchPostPages(target, maxPages);
+}
+
+async function fetchPublishedPosts({ pageId, accessToken, fields, limit = 25, since, until, graphVersion, extraParams = {}, maxPages = 1 }) {
+  const target = graphUrl(graphVersion, `${pageId}/published_posts`);
+  target.searchParams.set('access_token', accessToken);
+  target.searchParams.set('fields', fields || 'id,message,created_time,is_published,permalink_url');
+  target.searchParams.set('limit', String(Math.max(1, Math.min(50, Number(limit) || 25))));
+  if (since) {
+    target.searchParams.set('since', String(since));
+  }
+  if (until) {
+    target.searchParams.set('until', String(until));
+  }
+  Object.entries(extraParams || {}).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      target.searchParams.set(key, String(value));
+    }
+  });
+  return fetchPostPages(target, maxPages);
+}
+
+async function fetchComments({ objectId, accessToken, fields, limit = 50, after, order, filter, graphVersion, extraParams = {} }) {
+  const target = graphUrl(graphVersion, `${objectId}/comments`);
+  target.searchParams.set('access_token', accessToken);
+  target.searchParams.set('fields', fields || 'id,message,created_time,from{id,name}');
+  target.searchParams.set('limit', String(limit));
+  if (after) {
+    target.searchParams.set('after', String(after));
+  }
+  if (order) {
+    target.searchParams.set('order', String(order));
+  }
+  if (filter) {
+    target.searchParams.set('filter', String(filter));
+  }
+  Object.entries(extraParams || {}).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      target.searchParams.set(key, String(value));
+    }
+  });
   return fetchJson(target.toString());
+}
+
+async function lookupComment({ commentId, accessToken, fields, graphVersion, extraParams = {} }) {
+  return lookupObject({
+    objectId: commentId,
+    accessToken,
+    fields: fields || 'id,message,created_time,from{id,name},parent{id}',
+    graphVersion,
+    extraParams
+  });
 }
 
 async function exchangeCodeForUserToken({ clientId, clientSecret, redirectUri, code }) {
@@ -551,32 +771,64 @@ async function exchangeForLongLivedUserToken({ clientId, clientSecret, accessTok
 }
 
 async function fetchPageList({ userAccessToken, limit = 25 }) {
-  const url = new URL(PAGE_LIST_ENDPOINT);
-  url.searchParams.set('access_token', userAccessToken);
-  url.searchParams.set('fields', 'name,id,access_token,perms');
-  url.searchParams.set('limit', String(limit));
-  const payload = await fetchJson(url.toString());
-  if (!Array.isArray(payload.data)) {
-    return [];
+  const pages = [];
+  let nextUrl = new URL(PAGE_LIST_ENDPOINT);
+  nextUrl.searchParams.set('access_token', userAccessToken);
+  nextUrl.searchParams.set('fields', 'name,id,access_token,tasks');
+  nextUrl.searchParams.set('limit', String(limit));
+  while (nextUrl) {
+    const payload = await fetchJson(nextUrl.toString());
+    if (Array.isArray(payload.data)) {
+      pages.push(...payload.data);
+    }
+    const candidate = payload.paging?.next;
+    if (!candidate) {
+      nextUrl = null;
+      continue;
+    }
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'graph.facebook.com') {
+      nextUrl = null;
+      continue;
+    }
+    nextUrl = parsed;
   }
-  return payload.data;
+  return pages;
+}
+
+async function cancelScheduledPost({ beforeDispatch, objectId, accessToken, graphVersion }) {
+  const current = await lookupObject({ objectId, accessToken, graphVersion, fields: 'id,is_published,scheduled_publish_time' });
+  if (current?.is_published !== false || Number(current?.scheduled_publish_time) * 1000 < Date.now() + 20 * 60_000) {
+    throw new Error('Facebook did not confirm an unpublished scheduled reservation.');
+  }
+  const target = graphUrl(graphVersion, objectId);
+  const body = new URLSearchParams({ access_token: accessToken });
+  beforeDispatch?.();
+  const result = await sendJsonRequest(target.toString(), {
+    method: 'DELETE', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body.toString()) }, body: body.toString()
+  });
+  if (result !== true && result?.success !== true) throw new Error('Facebook cancellation was not confirmed.');
+  return { cancelled: true };
 }
 
 module.exports = {
   DEFAULT_REDIRECT_URI,
   DEFAULT_LOCAL_HANDOFF_URI,
   DEFAULT_SCOPES,
+  FB_API_VERSION,
   buildAuthUrl,
   isLocalRedirectUri,
   startRedirectListener: listenForRedirect,
   fetchHostedConfig,
   redeemHostedHandoff,
+  syncHostedPageSelection,
   exchangeCodeForUserToken,
   exchangeForLongLivedUserToken,
   fetchPageList,
   openBrowser,
   generateState,
   fetchJson,
+  cancelScheduledPost,
   publishFeed,
   scheduleFeed,
   publishPhoto,
@@ -589,7 +841,12 @@ module.exports = {
   finishReelUpload,
   publishRegularVideo,
   lookupObject,
+  lookupPost,
+  lookupComment,
   fetchPagePosts,
+  fetchScheduledPosts,
+  fetchPublishedPosts,
+  fetchComments,
   createComment,
   _internal: {
     DEFAULT_HTTP_TIMEOUT_MS,

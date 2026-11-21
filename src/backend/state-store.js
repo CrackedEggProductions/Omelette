@@ -1,9 +1,13 @@
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('crypto');
 const { resolveLegacyOmeletteDataDirs, resolveOmeletteDataDir } = require('../shared/data-paths');
 const { createDefaultArchiveSettings, normalizeArchiveSettings } = require('../shared/archive-settings');
 
 let writeChain = Promise.resolve();
+let lastBackupTimestamp = 0;
+let uncertainWriteError = null;
+let lastRendererRevision = 0;
 const MAX_ROLLING_BACKUPS = 48;
 const BACKUP_FILE_PREFIX = 'omelette-backup-';
 const CORRUPT_FILE_PREFIX = 'omelette-state-corrupt-';
@@ -27,13 +31,13 @@ function resolveStoragePaths() {
 function createDefaultRenderer() {
   return {
     settings: {
-      graphVersion: 'v22.0',
       systemUserToken: '',
       appId: '',
       appSecret: '',
       redirectUri: 'https://www.facebook.com/connect/login_success.html',
       theme: 'light',
       calendarViewMode: 'month',
+      lastMediaDirectory: '',
       archive: createDefaultArchiveSettings(),
       defaultPageId: '',
       recentEmojis: [],
@@ -55,6 +59,9 @@ function createDefaultCommentState() {
 function sanitizeRendererSettings(settings = {}) {
   return {
     ...settings,
+    lastMediaDirectory: typeof settings.lastMediaDirectory === 'string'
+      && !settings.lastMediaDirectory.includes('\0') && path.isAbsolute(settings.lastMediaDirectory)
+      ? settings.lastMediaDirectory : '',
     systemUserToken: '',
     appSecret: '',
     pageToken: '',
@@ -74,12 +81,50 @@ function sanitizeRendererSettings(settings = {}) {
 
 async function ensureDirs() {
   const { configDir, backupDir } = resolveStoragePaths();
-  await fs.promises.mkdir(configDir, { recursive: true });
-  await fs.promises.mkdir(backupDir, { recursive: true });
+  for (const directory of [configDir, backupDir]) {
+    const firstCreated = await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
+    if (firstCreated) {
+      // Persist every newly created directory entry, including recursive parents.
+      let current = directory;
+      while (current !== path.dirname(firstCreated)) {
+        await syncDirectory(current);
+        current = path.dirname(current);
+      }
+      await syncDirectory(current);
+    }
+  }
 }
 
-function createTimestampToken() {
-  return new Date().toISOString().replace(/[:.]/g, '-');
+async function syncDirectory(directory) {
+  // Node cannot portably open Windows directories for fsync. File handles still
+  // get flushed there; POSIX directory-sync errors must not become success.
+  if (process.platform === 'win32') return;
+  const handle = await fs.promises.open(directory, 'r');
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function writePrivateFile(filePath, contents) {
+  const handle = await fs.promises.open(filePath, 'wx', 0o600);
+  try {
+    try {
+      await handle.writeFile(contents, { encoding: 'utf8' });
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    // Exclusive creation succeeded: never clean up a pre-existing collision.
+    await fs.promises.unlink(filePath).catch(() => {});
+    throw error;
+  }
+}
+
+function createTimestampToken(timestamp = Date.now()) {
+  return new Date(timestamp).toISOString().replace(/[:.]/g, '-');
 }
 
 function createCorruptStateError(stateFile, reason, cause) {
@@ -104,11 +149,38 @@ function parseStateBuffer(buffer, stateFile) {
   if (!raw.trim()) {
     throw createCorruptStateError(stateFile, 'State file does not contain valid JSON content.');
   }
+  let parsed;
   try {
-    return JSON.parse(raw);
+    parsed = JSON.parse(raw);
   } catch (error) {
     throw createCorruptStateError(stateFile, 'State file is not valid JSON.', error);
   }
+  assertValidState(parsed, stateFile);
+  return parsed;
+}
+
+function assertValidState(candidate, source) {
+  const record = (value) => value && typeof value === 'object' && !Array.isArray(value);
+  const version = candidate?.schemaVersion ?? candidate?.version;
+  const validRenderer = record(candidate?.renderer)
+    && record(candidate.renderer.settings)
+    && ['categories', 'queueItems', 'scheduleSlots'].every((key) =>
+      Array.isArray(candidate.renderer[key]) && candidate.renderer[key].every(record));
+  const validComments = record(candidate?.commentGenerator) && Array.isArray(candidate.commentGenerator.fields);
+  if (!record(candidate) || (version !== undefined && version !== 1)
+    || !validRenderer
+    || ('commentGenerator' in candidate && !validComments)) {
+    throw createCorruptStateError(source, 'File does not contain a supported Omelette state structure.');
+  }
+}
+
+function prepareRecoveredState(candidate, source) {
+  const normalized = normalizeFullState(candidate);
+  const hold = (item) => item.status === 'published' ? item : { ...item, recoveryRequired: true };
+  normalized.renderer.queueItems = normalized.renderer.queueItems.map(hold);
+  normalized.renderer.scheduleSlots = normalized.renderer.scheduleSlots.map(hold);
+  normalized.renderer.recovery = { required: true, source, restoredAt: new Date().toISOString() };
+  return normalized;
 }
 
 async function readStateFile() {
@@ -153,8 +225,22 @@ async function pruneRollingBackups() {
 async function writeBackupSnapshot(payload) {
   await ensureDirs();
   const { backupDir } = resolveStoragePaths();
-  const backupPath = path.join(backupDir, `${BACKUP_FILE_PREFIX}${createTimestampToken()}.json`);
-  await fs.promises.writeFile(backupPath, JSON.stringify(payload, null, 2), 'utf8');
+  const serialized = JSON.stringify(payload, null, 2);
+  let backupPath;
+  while (true) {
+    // Keep snapshots distinct and chronologically sortable even within one millisecond.
+    lastBackupTimestamp = Math.max(Date.now(), lastBackupTimestamp + 1);
+    backupPath = path.join(backupDir, `${BACKUP_FILE_PREFIX}${createTimestampToken(lastBackupTimestamp)}.json`);
+    try {
+      await writePrivateFile(backupPath, serialized);
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') {
+        throw error;
+      }
+    }
+  }
+  await syncDirectory(backupDir);
   await pruneRollingBackups();
   return backupPath;
 }
@@ -162,8 +248,9 @@ async function writeBackupSnapshot(payload) {
 async function preserveCorruptStateFile() {
   await ensureDirs();
   const { stateFile, backupDir } = resolveStoragePaths();
-  const destination = path.join(backupDir, `${CORRUPT_FILE_PREFIX}${createTimestampToken()}.bin`);
-  await fs.promises.copyFile(stateFile, destination).catch(() => {});
+  const destination = path.join(backupDir, `${CORRUPT_FILE_PREFIX}${createTimestampToken()}-${randomUUID()}.bin`);
+  await writePrivateFile(destination, await fs.promises.readFile(stateFile));
+  await syncDirectory(backupDir);
   return destination;
 }
 
@@ -215,28 +302,49 @@ async function restoreFromLatestValidBackup(corruptionError) {
   const corruptCopyPath = await preserveCorruptStateFile();
 
   for (const candidate of candidates) {
+    let parsed;
     try {
       const raw = await fs.promises.readFile(candidate.path);
-      const parsed = parseStateBuffer(raw, candidate.path);
-      const normalized = normalizeFullState(parsed);
-      await writeStateFile(normalized, { backup: false });
-      await writeBackupSnapshot(normalized);
-      return normalized;
-    } catch {}
+      parsed = parseStateBuffer(raw, candidate.path);
+    } catch { continue; }
+    const normalized = prepareRecoveredState(parsed, candidate.path);
+    normalized.renderer.stateRevision = nextRendererRevision(normalized.renderer);
+    await writeStateFile(normalized);
+    rememberRendererRevision(normalized.renderer);
+    return normalized;
   }
 
   corruptionError.corruptCopyPath = corruptCopyPath;
   throw corruptionError;
 }
 
-async function writeStateFile(payload, options = {}) {
+async function writeStateFile(payload) {
   await ensureDirs();
   const { stateFile } = resolveStoragePaths();
-  const tempPath = `${stateFile}.tmp`;
-  await fs.promises.writeFile(tempPath, JSON.stringify(payload, null, 2), 'utf8');
-  await fs.promises.rename(tempPath, stateFile);
-  if (options.backup !== false) {
+  const tempPath = `${stateFile}.${randomUUID()}.tmp`;
+  let replaced = false;
+  let temporaryWritten = false;
+  try {
+    await writePrivateFile(tempPath, JSON.stringify(payload, null, 2));
+    temporaryWritten = true;
+    await fs.promises.rename(tempPath, stateFile);
+    replaced = true;
+    await syncDirectory(path.dirname(stateFile));
     await writeBackupSnapshot(payload);
+  } catch (cause) {
+    if (replaced) {
+      // Never roll back a replacement or let an unchanged-state optimization
+      // hide an uncertain save. Restart/recovery must establish state anew.
+      uncertainWriteError = new Error('State was replaced, but durable save or backup confirmation failed. Restart Omelette before making further changes.');
+      uncertainWriteError.code = 'OMELETTE_STATE_DURABILITY_UNCERTAIN';
+      uncertainWriteError.stateCommitted = true;
+      uncertainWriteError.cause = cause;
+      throw uncertainWriteError;
+    }
+    throw cause;
+  } finally {
+    // Only this operation's exclusive temporary file is eligible for cleanup.
+    if (temporaryWritten && !replaced) await fs.promises.unlink(tempPath).catch(() => {});
   }
 }
 
@@ -266,11 +374,39 @@ function normalizeFullState(candidate) {
       : createDefaultCommentState()
   };
   normalized.renderer.settings = sanitizeRendererSettings(normalized.renderer.settings);
+  normalized.renderer.stateRevision = rendererRevision(normalized.renderer);
   return normalized;
 }
 
+function rendererRevision(renderer) {
+  const revision = renderer?.stateRevision;
+  return Number.isSafeInteger(revision) && revision >= 0 ? revision : 0;
+}
+
+function rememberRendererRevision(renderer) {
+  lastRendererRevision = Math.max(lastRendererRevision, rendererRevision(renderer));
+}
+
+function nextRendererRevision(...renderers) {
+  const revision = Math.max(lastRendererRevision, ...renderers.map(rendererRevision));
+  if (revision >= Number.MAX_SAFE_INTEGER) {
+    const error = new Error('State revision limit reached. State was not changed.');
+    error.code = 'OMELETTE_STATE_REVISION_EXHAUSTED';
+    throw error;
+  }
+  return revision + 1;
+}
+
+function assertStorageHealthy() {
+  if (uncertainWriteError) throw uncertainWriteError;
+}
+
 function enqueueWrite(task) {
-  const run = writeChain.then(task, task);
+  const guardedTask = () => {
+    assertStorageHealthy();
+    return task();
+  };
+  const run = writeChain.then(guardedTask, guardedTask);
   writeChain = run.catch(() => {});
   return run;
 }
@@ -281,17 +417,28 @@ function statesEqual(left, right) {
 
 async function updateFullState(updater) {
   return enqueueWrite(async () => {
-    const current = await loadFullState();
+    const current = await loadFullStateUnlocked();
     const next = normalizeFullState(await updater(current));
+    // Revisions belong to the durable store, not stale renderer snapshots or
+    // individual background publishers. No-op saves must not generate updates.
+    next.renderer.stateRevision = current.renderer.stateRevision;
+    if (!statesEqual(current.renderer, next.renderer)) {
+      next.renderer.stateRevision = nextRendererRevision(current.renderer);
+    }
     if (statesEqual(current, next)) {
       return current;
     }
     await writeStateFile(next);
+    rememberRendererRevision(next.renderer);
     return next;
   });
 }
 
-async function loadFullState() {
+function loadFullState() {
+  return enqueueWrite(loadFullStateUnlocked);
+}
+
+async function loadFullStateUnlocked() {
   let existingRaw;
   try {
     existingRaw = await readStateFile();
@@ -305,6 +452,7 @@ async function loadFullState() {
   if (!existingRaw) {
     await writeStateFile(existing);
   }
+  rememberRendererRevision(existing.renderer);
   return existing;
 }
 
@@ -314,10 +462,24 @@ async function loadRendererState() {
 }
 
 async function saveRendererState(renderer) {
-  const state = await updateFullState((current) => ({
-    ...current,
-    renderer: renderer || createDefaultRenderer()
-  }));
+  const state = await updateFullState((current) => {
+    const nextRenderer = renderer || createDefaultRenderer();
+    const committedArchive = current.renderer.settings.archive;
+    const incomingArchive = nextRenderer.settings?.archive || {};
+    const lastAutoClearAt = Date.parse(committedArchive.lastAutoClearAt) > (Date.parse(incomingArchive.lastAutoClearAt) || 0)
+      ? committedArchive.lastAutoClearAt : incomingArchive.lastAutoClearAt;
+    return {
+      ...current,
+      renderer: {
+        ...nextRenderer,
+        settings: {
+          ...nextRenderer.settings,
+          lastMediaDirectory: current.renderer.settings.lastMediaDirectory,
+          archive: { ...incomingArchive, lastAutoClearAt }
+        }
+      }
+    };
+  });
   return state.renderer;
 }
 
@@ -345,32 +507,70 @@ async function importBackup(backupPath) {
   const { backupDir } = resolveStoragePaths();
   let source = backupPath;
   if (!source) {
-    const files = await fs.promises.readdir(backupDir).catch(() => []);
-    const candidates = files.filter((name) => name.endsWith('.json')).sort().reverse();
+    const candidates = (await listJsonFiles(backupDir)).sort((a, b) =>
+      b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
     if (candidates.length === 0) {
       return { canceled: true, message: 'No backups found.' };
     }
-    source = path.join(backupDir, candidates[0]);
+    for (const candidate of candidates) {
+      try {
+        parseStateBuffer(await fs.promises.readFile(candidate.path), candidate.path);
+        source = candidate.path;
+        break;
+      } catch {}
+    }
+    if (!source) throw createCorruptStateError(backupDir, 'No valid Omelette backup was found.');
   }
   const raw = await fs.promises.readFile(source, 'utf8');
-  const parsedJson = JSON.parse(raw);
-  if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
-    throw new Error('Backup file is not valid Omelette state.');
-  }
-  const hasKnownSection = ['renderer', 'commentGenerator'].some((key) => key in parsedJson);
-  if (!hasKnownSection) {
-    throw new Error('Backup file is missing Omelette state sections.');
-  }
-  const parsed = normalizeFullState(parsedJson);
-  await enqueueWrite(() => writeStateFile(parsed));
+  const parsedJson = parseStateBuffer(Buffer.from(raw), source);
+  const parsed = prepareRecoveredState(parsedJson, source);
+  await enqueueWrite(async () => {
+    let current;
+    try {
+      current = await readStateFile();
+    } catch (error) {
+      if (error.code !== 'OMELETTE_STATE_CORRUPT') throw error;
+      await preserveCorruptStateFile();
+    }
+    parsed.renderer.stateRevision = nextRendererRevision(current?.renderer, parsed.renderer);
+    await writeStateFile(parsed);
+    rememberRendererRevision(parsed.renderer);
+  });
   return { path: source };
 }
 
+async function updateArchiveSettings(partial) {
+  const state = await updateFullState((current) => ({
+    ...current,
+    renderer: {
+      ...current.renderer,
+      settings: { ...current.renderer.settings, archive: { ...current.renderer.settings.archive, ...partial } }
+    }
+  }));
+  return state.renderer.settings.archive;
+}
+
+async function updateMediaDirectory(directory) {
+  if (typeof directory !== 'string' || directory.includes('\0') || !path.isAbsolute(directory)) {
+    throw new TypeError('Media directory must be an absolute local path.');
+  }
+  await updateFullState((current) => ({
+    ...current,
+    renderer: {
+      ...current.renderer,
+      settings: { ...current.renderer.settings, lastMediaDirectory: directory }
+    }
+  }));
+}
+
 module.exports = {
+  assertStorageHealthy,
   loadRendererState,
   saveRendererState,
   loadCommentState,
   saveCommentState,
   exportBackup,
-  importBackup
+  importBackup,
+  updateArchiveSettings,
+  updateMediaDirectory
 };

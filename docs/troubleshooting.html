@@ -20,6 +20,16 @@
       </section>
 
       <section class="panel">
+        <h2>A first comment is still waiting</h2>
+        <ul>
+          <li><code>waiting for hosted registration</code> means the scheduled post is safe, but the Worker job has not been accepted yet.</li>
+          <li><code>queued with hosted delivery</code> means Omelette can close; the Worker will use a Page webhook or polling fallback after publication.</li>
+          <li><code>needs Meta reconnection</code> means Meta rejected the stored Page token. Reconnect before expecting another attempt.</li>
+          <li>Facebook controls comment ranking. Omelette guarantees attachment after publication, not that the comment is visually ranked first.</li>
+        </ul>
+      </section>
+
+      <section class="panel">
         <h2>Pages are missing or empty</h2>
         <ul>
           <li>Open Settings and run the Meta connection flow again.</li>
@@ -61,6 +71,14 @@
       <section class="panel callout">
         <h2>Where Omelette keeps its local data</h2>
         <p>Omelette stores its local state under the current user's application-data location. If you are diagnosing a machine-specific problem, start by checking the local Omelette config and archive folders on that machine.</p>
+      </section>
+      <section class="panel">
+        <h2>Ubuntu Studio installation and startup</h2>
+        <p>Install the downloaded Debian package with <code>sudo apt install ./Omelette-0.7.0-amd64.deb</code>, then open Omelette from the application menu as your normal user.</p>
+        <p>If credentials cannot be saved, unlock KWallet or enable a supported Secret Service and restart Omelette. Windows-encrypted credentials require a fresh Meta sign-in on Linux.</p>
+        <p>Manage login startup in KDE System Settings &gt; Autostart. Choose Quit in the tray menu to exit. If tray creation fails, the window stays accessible and closing it exits.</p>
+        <p>Local data normally lives in <code>~/.config/Omelette</code> (or the configured XDG configuration directory). Reselect media and archive folders after moving from Windows.</p>
+        <p>If startup fails, launch <code>omelette</code> in a terminal and retain its error output. Do not disable AppArmor or use <code>--no-sandbox</code>.</p>
       </section>
     </main>
   </body>

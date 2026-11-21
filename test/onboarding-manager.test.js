@@ -3,6 +3,15 @@ const assert = require('node:assert/strict');
 
 const OnboardingManager = require('../modules/onboarding/token-manager');
 
+test('onboarding manager preserves explicitly configured local callback scopes', () => {
+  const manager = new OnboardingManager();
+  const scopes = ['pages_show_list'];
+  const requestedScopes = manager.getScopes({ redirectUri: 'http://localhost:3000/callback', scopes });
+
+  assert.deepEqual(requestedScopes, scopes);
+  assert.notEqual(requestedScopes, scopes);
+});
+
 test('onboarding manager reports missing token/page before live onboarding', async () => {
   const manager = new OnboardingManager();
 
@@ -16,8 +25,12 @@ test('onboarding manager reports missing token/page before live onboarding', asy
 
 test('onboarding manager persists only the selected pages', async () => {
   const manager = new OnboardingManager();
+  const oauth = require('../modules/onboarding/oauth-client');
+  const originalSyncHostedPageSelection = oauth.syncHostedPageSelection;
   let persistedPages = null;
   let persistedDefaultPageId = null;
+  let hostedSelection = null;
+  let persistedConfig = null;
 
   manager.getStoredPages = async () => ([
     { id: 'page-1', name: 'Page One', access_token: 'token-1' },
@@ -27,14 +40,33 @@ test('onboarding manager persists only the selected pages', async () => {
     persistedPages = pages;
     persistedDefaultPageId = defaultPageId;
   };
+  manager.getConfig = async () => ({
+    redirectUri: 'https://omelette-auth.example.com/omelette/auth/callback',
+    connectionId: 'connection-1',
+    connectionSecret: 'connection-secret'
+  });
+  manager.persistConfig = async (partial) => {
+    persistedConfig = partial;
+    return partial;
+  };
+  oauth.syncHostedPageSelection = async (payload) => {
+    hostedSelection = payload;
+    return { ok: true, subscriptionResults: [{ pageId: 'page-2', subscribed: true }] };
+  };
 
-  const result = await manager.selectPages({ pageIds: ['page-2'], defaultPageId: 'page-2' });
+  try {
+    const result = await manager.selectPages({ pageIds: ['page-2'], defaultPageId: 'page-2' });
 
-  assert.equal(result.ok, true);
-  assert.equal(result.pages.length, 1);
-  assert.equal(result.pages[0].id, 'page-2');
-  assert.equal(persistedPages[0].id, 'page-2');
-  assert.equal(persistedDefaultPageId, 'page-2');
+    assert.equal(result.ok, true);
+    assert.equal(result.pages.length, 1);
+    assert.equal(result.pages[0].id, 'page-2');
+    assert.equal(persistedPages[0].id, 'page-2');
+    assert.equal(persistedDefaultPageId, 'page-2');
+    assert.deepEqual(hostedSelection.pageIds, ['page-2']);
+    assert.deepEqual(persistedConfig.hostedWebhookSubscriptions, [{ pageId: 'page-2', subscribed: true }]);
+  } finally {
+    oauth.syncHostedPageSelection = originalSyncHostedPageSelection;
+  }
 });
 
 test('onboarding manager redeems hosted handoff without app secret in desktop app', async () => {
@@ -51,6 +83,7 @@ test('onboarding manager redeems hosted handoff without app secret in desktop ap
   manager.getConfig = async () => ({
     ...persisted,
     appId: 'app-id',
+    scopes: ['pages_show_list', 'pages_manage_posts', 'email'],
     redirectUri: 'https://omelette-auth.example.com/omelette/auth/callback'
   });
   manager.persistConfig = async (patch) => {
@@ -85,9 +118,12 @@ test('onboarding manager redeems hosted handoff without app secret in desktop ap
     assert.equal(handoff, 'handoff-1');
     assert.equal(state, persisted.pendingOAuthState);
     return {
+      connectionId: 'connection-1',
+      connectionSecret: 'connection-secret',
       longLivedUserAccessToken: 'user-token',
       pages: [{ id: 'page-1', name: 'Page One', access_token: 'page-token' }],
-      grantedScopes: ['pages_manage_posts', 'business_management'],
+      grantedScopes: ['pages_manage_posts', 'pages_manage_metadata', 'business_management'],
+      subscriptionResults: [{ pageId: 'page-1', subscribed: true }],
       defaultPageId: 'page-1'
     };
   };
@@ -96,8 +132,15 @@ test('onboarding manager redeems hosted handoff without app secret in desktop ap
     const result = await manager.startWizard({});
     assert.equal(result.ok, true);
     assert.match(openedUrl, /facebook\.com/);
+    const requestedScopes = new URL(openedUrl).searchParams.get('scope').split(',');
+    assert.ok(requestedScopes.includes('pages_manage_metadata'));
+    assert.ok(requestedScopes.includes('email'));
+    assert.equal(new Set(requestedScopes).size, requestedScopes.length);
     assert.equal(listenerRedirect, oauth.DEFAULT_LOCAL_HANDOFF_URI);
     assert.equal(persisted.pageId, 'page-1');
+    assert.equal(persisted.connectionId, 'connection-1');
+    assert.equal(persisted.connectionSecret, 'connection-secret');
+    assert.deepEqual(persisted.hostedWebhookSubscriptions, [{ pageId: 'page-1', subscribed: true }]);
     assert.equal(persisted.pages[0].access_token, 'page-token');
   } finally {
     oauth.buildAuthUrl = originalBuildAuthUrl;
@@ -202,8 +245,12 @@ test('onboarding manager reports hosted app configuration ready without a local 
   const diagnostics = manager.buildDiagnostics({
     appId: 'hosted-app-id',
     appSecret: '',
-    redirectUri: 'https://omelette-auth.example.com/omelette/auth/callback'
+    redirectUri: 'https://omelette-auth.example.com/omelette/auth/callback',
+    connectionId: 'connection-1',
+    connectionSecret: 'connection-secret'
   });
 
   assert.equal(diagnostics.appConfigured, true);
+  assert.equal(diagnostics.connectionId, 'connection-1');
+  assert.equal(diagnostics.hasHostedConnectionSecret, true);
 });

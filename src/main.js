@@ -3,17 +3,32 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { configureElectronUserData } = require('./shared/data-paths');
+const { configureLinuxAutostart } = require('./shared/linux-autostart');
 const { buildArchiveRuntimeSettings } = require('./shared/archive-settings');
+const { buildArchiveFileName, hasScheduledArchiveContext } = require('./shared/archive-file-naming');
 const { assertArchiveDirectoryContentsSafe } = require('./backend/archive-safety');
 const { invokeBackendMethod } = require('./backend/ipc-methods');
+const { assertTrustedSender, validateIpcArguments, createAssetAccess, mediaReferences,
+  isAllowedDocument, isSafeExternalUrl } = require('./shared/ipc-security');
 const stateStore = require('./backend/state-store');
 const BackendService = require('./backend/service');
 
 configureElectronUserData(app);
+if (process.platform === 'linux' && typeof app.setDesktopName === 'function') {
+  app.setDesktopName('omelette.desktop');
+}
 
+const isStagingRuntime = process.env.OMELETTE_STAGING_MODE === '1';
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
-  app.quit();
+  if (isStagingRuntime) {
+    console.error('Omelette staging is already running. Closing its window hides it; choose Quit from the Omelette tray icon before relaunching updated source.');
+    app.exit(73);
+  } else {
+    app.quit();
+  }
+} else if (isStagingRuntime) {
+  console.log('Omelette staging runtime: lock acquired');
 }
 
 let mainWindow = null;
@@ -21,7 +36,11 @@ let devLogWindow = null;
 let helpWindow = null;
 let tray = null;
 let backendService = null;
+const assetAccess = createAssetAccess();
 let isQuitting = false;
+let quitReady = false;
+let shutdownPromise = null;
+const pendingIpcRequests = new Set();
 const devLogBuffer = [];
 const DEV_LOG_WINDOW_ENABLED = false;
 const START_HIDDEN_FLAG = '--start-hidden';
@@ -29,38 +48,46 @@ const HELP_PAGES = {
   home: { file: 'index.html', title: 'Omelette Help' },
   gettingStarted: { file: 'getting-started.html', title: 'Omelette Help | Getting Started' },
   troubleshooting: { file: 'troubleshooting.html', title: 'Omelette Help | Troubleshooting' },
+  cloudflareSetup: { file: 'cloudflare-setup.html', title: 'Omelette Help | Cloudflare Staging Setup' },
   privacy: { file: 'privacy-and-data.html', title: 'Omelette Help | Privacy and Data' },
   releaseNotes: { file: 'release-notes.html', title: 'Omelette Help | Release Notes' }
 };
 
 function getBackendService() {
   if (!backendService) {
-    backendService = new BackendService();
+    backendService = new BackendService({ startPublisherLoop: !isQuitting, onStateChanged: (update) => {
+      if (!isQuitting && mainWindow && !mainWindow.isDestroyed()
+          && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('backend:state-changed', { stateRevision: update.stateRevision });
+      }
+    } });
   }
   return backendService;
 }
 
 function resolveAppIconPath() {
+  const iconName = process.platform === 'linux' ? 'icon.png' : 'icon.ico';
   const candidates = app.isPackaged
     ? [
-        path.join(process.resourcesPath, 'build', 'icon.ico'),
-        path.join(__dirname, '..', 'build', 'icon.ico')
+        path.join(process.resourcesPath, 'build', iconName),
+        path.join(__dirname, '..', 'build', iconName)
       ]
     : [
-        path.join(__dirname, '..', 'build', 'icon.ico')
+        path.join(__dirname, '..', 'build', iconName)
       ];
   return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
 }
 
 function resolveTrayIconPath() {
+  const iconName = process.platform === 'linux' ? 'tray-icon.png' : 'tray-icon.ico';
   const candidates = app.isPackaged
     ? [
-        path.join(process.resourcesPath, 'build', 'tray-icon.ico'),
-        path.join(__dirname, '..', 'build', 'tray-icon.ico'),
+        path.join(process.resourcesPath, 'build', iconName),
+        path.join(__dirname, '..', 'build', iconName),
         resolveAppIconPath()
       ]
     : [
-        path.join(__dirname, '..', 'build', 'tray-icon.ico'),
+        path.join(__dirname, '..', 'build', iconName),
         resolveAppIconPath()
       ];
   return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
@@ -95,31 +122,6 @@ function appendDevLog(level, ...args) {
   }
 }
 
-function isSafeExternalUrl(url) {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-function isAllowedLocalNavigation(url) {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'file:') {
-      return false;
-    }
-    const targetPath = decodeURIComponent(parsed.pathname);
-    const normalizedTarget = process.platform === 'win32' && targetPath.startsWith('/')
-      ? targetPath.slice(1)
-      : targetPath;
-    return isSameOrChildPath(normalizedTarget, app.getAppPath());
-  } catch {
-    return false;
-  }
-}
-
 function openExternalSafe(url) {
   if (!isSafeExternalUrl(url)) {
     return Promise.resolve(false);
@@ -128,17 +130,24 @@ function openExternalSafe(url) {
 }
 
 function hardenWindowNavigation(browserWindow) {
+  const allowedDocuments = browserWindow === mainWindow
+    ? [path.join(__dirname, 'index.html')]
+    : Object.values(HELP_PAGES).map((page) => resolveHelpDocPath(page.file));
   browserWindow.webContents.setWindowOpenHandler(({ url }) => {
     openExternalSafe(url).catch(() => {});
     return { action: 'deny' };
   });
-  browserWindow.webContents.on('will-navigate', (event, url) => {
-    if (isAllowedLocalNavigation(url)) {
+  const guardNavigation = (event, url) => {
+    if (isAllowedDocument(url, allowedDocuments)) {
       return;
     }
     event.preventDefault();
     openExternalSafe(url).catch(() => {});
-  });
+  };
+  browserWindow.webContents.on('will-navigate', guardNavigation);
+  browserWindow.webContents.on('will-redirect', guardNavigation);
+  browserWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  browserWindow.webContents.session.setPermissionCheckHandler(() => false);
   browserWindow.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => {
     callback(false);
   });
@@ -159,23 +168,33 @@ app.on('second-instance', () => {
 });
 
 function shouldStartHidden() {
-  return process.argv.includes(START_HIDDEN_FLAG);
+  return Boolean(tray) && process.argv.includes(START_HIDDEN_FLAG);
 }
 
 function configureLaunchAtLogin() {
   if (!app.isPackaged) {
     return;
   }
-  const loginItemOptions = {
-    openAtLogin: true,
-    path: process.execPath,
-    args: [START_HIDDEN_FLAG]
-  };
-  const currentSettings = app.getLoginItemSettings(loginItemOptions);
-  if (currentSettings.openAtLogin) {
-    return;
+  try {
+    if (process.platform === 'linux') {
+      configureLinuxAutostart();
+      return;
+    }
+    if (process.platform !== 'win32' && process.platform !== 'darwin') {
+      return;
+    }
+    const loginItemOptions = {
+      openAtLogin: true,
+      path: process.execPath,
+      args: [START_HIDDEN_FLAG]
+    };
+    const currentSettings = app.getLoginItemSettings(loginItemOptions);
+    if (!currentSettings.openAtLogin) {
+      app.setLoginItemSettings(loginItemOptions);
+    }
+  } catch (error) {
+    console.warn('Launch at login could not be configured:', error?.message || String(error));
   }
-  app.setLoginItemSettings(loginItemOptions);
 }
 
 function installDevLogMirrors() {
@@ -249,7 +268,6 @@ async function logBootstrap() {
       stateStore.loadCommentState()
     ]);
     console.log('Existing renderer configuration:', {
-      graphVersion: rendererState.settings?.graphVersion || '',
       theme: rendererState.settings?.theme || 'light',
       defaultPageId: rendererState.settings?.defaultPageId || '',
       pageCount: Array.isArray(rendererState.settings?.pages) ? rendererState.settings.pages.length : 0,
@@ -385,6 +403,7 @@ function buildApplicationMenu() {
     {
       label: 'Help',
       submenu: [
+        { label: `Omelette ${app.getVersion()}`, enabled: false },
         {
           label: 'Help Home',
           click: () => {
@@ -401,6 +420,12 @@ function buildApplicationMenu() {
           label: 'Troubleshooting',
           click: () => {
             createHelpWindow(HELP_PAGES.troubleshooting);
+          }
+        },
+        {
+          label: 'Cloudflare Staging Setup',
+          click: () => {
+            createHelpWindow(HELP_PAGES.cloudflareSetup);
           }
         },
         {
@@ -449,13 +474,20 @@ function createWindow() {
   });
   mainWindow.on('close', (event) => {
     if (isQuitting) {
+      if (!quitReady) event.preventDefault();
+      return;
+    }
+    if (!tray) {
+      event.preventDefault();
+      isQuitting = true;
+      app.quit();
       return;
     }
     event.preventDefault();
     mainWindow.hide();
   });
   mainWindow.on('minimize', (event) => {
-    if (isQuitting) {
+    if (isQuitting || !tray) {
       return;
     }
     event.preventDefault();
@@ -578,6 +610,17 @@ function getArchiveDialogStartPath(currentDirectory = '') {
   return app.getPath('documents');
 }
 
+function trustedIpc(channel, handler) {
+  return async (event, ...args) => {
+    assertTrustedSender(event, mainWindow?.webContents, path.join(__dirname, 'index.html'));
+    validateIpcArguments(channel, args);
+    if (isQuitting) throw new Error('Omelette is closing; no new work was started.');
+    const request = Promise.resolve().then(() => handler(event, ...args));
+    pendingIpcRequests.add(request);
+    try { return await request; } finally { pendingIpcRequests.delete(request); }
+  };
+}
+
 async function ensureDirectory(directoryPath) {
   await fs.promises.mkdir(directoryPath, { recursive: true });
 }
@@ -600,11 +643,67 @@ async function normalizePersistedArchiveOptions(operationName = 'archive operati
   return normalized;
 }
 
-function buildArchiveFileName(sourcePath) {
-  const extension = path.extname(sourcePath);
-  const base = path.basename(sourcePath, extension);
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  return `${base}-${stamp}${extension}`;
+let archiveOperationChain = Promise.resolve();
+const activeArchivePaths = new Set();
+
+function serializeArchiveOperation(task) {
+  const operation = archiveOperationChain.then(task, task);
+  archiveOperationChain = operation.catch(() => {});
+  return operation;
+}
+
+async function readArchiveManifest(directory) {
+  try {
+    const manifest = JSON.parse(await fs.promises.readFile(path.join(directory, '.omelette-archive.json'), 'utf8'));
+    if (manifest.version !== 1 || !Array.isArray(manifest.files)) throw new Error('Invalid Archive manifest.');
+    return manifest;
+  } catch (error) {
+    if (error.code === 'ENOENT') return { version: 1, files: [] };
+    throw error;
+  }
+}
+
+async function writeArchiveManifest(directory, manifest) {
+  const target = path.join(directory, '.omelette-archive.json');
+  await fs.promises.writeFile(`${target}.tmp`, JSON.stringify(manifest, null, 2));
+  await fs.promises.rename(`${target}.tmp`, target);
+}
+
+async function quarantineArchiveFiles(normalized, options = {}) {
+  const directory = normalized.directory;
+  await ensureDirectory(directory);
+  await assertArchiveDirectoryContentsSafe(directory);
+  const protectedPaths = new Set([...activeArchivePaths, ...(options.protectedPaths || [])].map((value) => path.resolve(value)));
+  // Keep every persisted reference, including retry/upload fields and pending drafts.
+  const collect = (value) => {
+    if (typeof value === 'string' && path.isAbsolute(value)) protectedPaths.add(path.resolve(value));
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (value && typeof value === 'object') Object.values(value).forEach(collect);
+  };
+  collect(await stateStore.loadRendererState());
+  const manifest = await readArchiveManifest(directory);
+  const quarantineDirectory = path.join(directory, '.omelette-quarantine');
+  for (const entry of manifest.files) {
+    const source = path.resolve(entry.path);
+    if (entry.quarantinePath || path.dirname(source) !== path.resolve(directory) || protectedPaths.has(source)) continue;
+    if (options.olderThan && !(Date.parse(entry.importedAt) < options.olderThan)) continue;
+    const stats = await fs.promises.lstat(source).catch((error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!stats?.isFile()) continue;
+    await ensureDirectory(quarantineDirectory);
+    if ((await fs.promises.lstat(quarantineDirectory)).isSymbolicLink()) {
+      throw new Error('Archive quarantine cannot be a symbolic link.');
+    }
+    const destination = await uniqueArchiveDestination(quarantineDirectory, path.basename(source));
+    entry.quarantinePath = destination;
+    entry.quarantinedAt = new Date().toISOString();
+    entry.size = stats.size;
+    // Record the recoverable destination before moving so interruption loses no provenance.
+    await writeArchiveManifest(directory, manifest);
+    await moveFileSafe(source, destination);
+  }
 }
 
 async function moveFileSafe(sourcePath, destinationPath) {
@@ -619,34 +718,72 @@ async function moveFileSafe(sourcePath, destinationPath) {
   }
 }
 
-async function archiveSelectedFiles(filePaths, archiveOptions = {}) {
-  const normalized = await maybeAutoClearArchive(archiveOptions, { usePersistedSettings: true });
+async function uniqueArchiveDestination(directory, fileName) {
+  const extension = path.extname(fileName);
+  const base = path.basename(fileName, extension);
+  let candidate = path.join(directory, fileName);
+  let suffix = 2;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(directory, `${base} (${suffix})${extension}`);
+    suffix += 1;
+  }
+  return candidate;
+}
+
+function archiveSelectedFiles(filePaths, archiveOptions = {}, archiveContext = {}) {
+  return serializeArchiveOperation(() => importArchiveFiles(filePaths, archiveOptions, archiveContext));
+}
+
+async function importArchiveFiles(filePaths, archiveOptions = {}, archiveContext = {}) {
+  const supportedPaths = filePaths.filter(Boolean).map((source) => path.resolve(source));
+  // Validate the entire selection before cleanup or moving any source.
+  for (const source of supportedPaths) {
+    if (!isSupportedMediaPath(source) || !(await fs.promises.stat(source)).isFile()) {
+      throw new Error(`Unsupported media file: ${path.basename(source)}`);
+    }
+  }
+  const normalized = await maybeAutoClearArchive(archiveOptions, {
+    usePersistedSettings: true, protectedPaths: [...supportedPaths, ...(archiveOptions.protectedPaths || [])]
+  });
   if (!normalized.enabled) {
     throw new Error('Archive mode must be enabled before media can be archived.');
   }
   const { directory, mode } = normalized;
   await ensureDirectory(directory);
   const processedPaths = [];
-
-  for (const sourcePath of filePaths) {
-    if (!sourcePath) {
-      continue;
+  const manifest = await readArchiveManifest(directory);
+  const movedFiles = [];
+  try {
+    for (const [index, sourcePath] of supportedPaths.entries()) {
+      const absoluteSource = path.resolve(sourcePath);
+      if (path.resolve(path.dirname(absoluteSource)) === path.resolve(directory)) {
+        processedPaths.push(absoluteSource);
+        activeArchivePaths.add(absoluteSource);
+        continue;
+      }
+      const destinationPath = await uniqueArchiveDestination(directory, buildArchiveFileName(absoluteSource, archiveContext, {
+        index,
+        pathApi: path,
+        totalCount: hasScheduledArchiveContext(archiveContext) ? supportedPaths.length : 0
+      }));
+      manifest.files.push({ path: destinationPath, originalPath: absoluteSource, importedAt: new Date().toISOString() });
+      await writeArchiveManifest(directory, manifest);
+      if (mode === 'move') {
+        await moveFileSafe(absoluteSource, destinationPath);
+        movedFiles.push({ source: absoluteSource, destination: destinationPath });
+      } else {
+        await fs.promises.copyFile(absoluteSource, destinationPath);
+      }
+      processedPaths.push(destinationPath);
+      activeArchivePaths.add(destinationPath);
     }
-    const absoluteSource = path.resolve(sourcePath);
-    if (!isSupportedMediaPath(absoluteSource)) {
-      throw new Error(`Unsupported media file type: ${path.basename(absoluteSource)}`);
+  } catch (error) {
+    for (const moved of movedFiles.reverse()) {
+      try {
+        if (!fs.existsSync(moved.source)) await moveFileSafe(moved.destination, moved.source);
+      } catch { /* Manifest retains both paths for recovery if rollback cannot finish. */ }
     }
-    if (path.resolve(path.dirname(absoluteSource)) === path.resolve(directory)) {
-      processedPaths.push(absoluteSource);
-      continue;
-    }
-    const destinationPath = path.join(directory, buildArchiveFileName(absoluteSource));
-    if (mode === 'move') {
-      await moveFileSafe(absoluteSource, destinationPath);
-    } else {
-      await fs.promises.copyFile(absoluteSource, destinationPath);
-    }
-    processedPaths.push(destinationPath);
+    throw error;
   }
 
   const info = await getArchiveInfo(normalized);
@@ -667,6 +804,7 @@ async function walkArchive(directory) {
   let fileCount = 0;
   let totalBytes = 0;
   for (const entry of entries) {
+    if (entry.name.startsWith('.omelette-')) continue;
     const entryPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
       const nested = await walkArchive(entryPath);
@@ -694,6 +832,7 @@ async function maybeAutoClearArchive(archiveOptions = {}, options = {}) {
   const now = new Date();
   const last = normalized.lastAutoClearAt ? Date.parse(normalized.lastAutoClearAt) : NaN;
   if (!Number.isFinite(last)) {
+    await stateStore.updateArchiveSettings({ lastAutoClearAt: now.toISOString() });
     return { ...normalized, lastAutoClearAt: now.toISOString() };
   }
   const elapsedMs = now.getTime() - last;
@@ -701,18 +840,8 @@ async function maybeAutoClearArchive(archiveOptions = {}, options = {}) {
   if (elapsedMs < thresholdMs) {
     return normalized;
   }
-  await ensureDirectory(normalized.directory);
-  await assertArchiveDirectoryContentsSafe(normalized.directory);
-  const entries = await fs.promises.readdir(normalized.directory, { withFileTypes: true }).catch((error) => {
-    if (error.code === 'ENOENT') {
-      return [];
-    }
-    throw error;
-  });
-  await Promise.all(entries.map(async (entry) => {
-    const entryPath = path.join(normalized.directory, entry.name);
-    await fs.promises.rm(entryPath, { recursive: true, force: true });
-  }));
+  await quarantineArchiveFiles(normalized, { ...options, olderThan: now.getTime() - thresholdMs });
+  await stateStore.updateArchiveSettings({ lastAutoClearAt: now.toISOString() });
   return {
     ...normalized,
     lastAutoClearAt: now.toISOString(),
@@ -721,12 +850,12 @@ async function maybeAutoClearArchive(archiveOptions = {}, options = {}) {
 }
 
 async function getArchiveInfo(archiveOptions = {}) {
-  const normalized = await maybeAutoClearArchive(archiveOptions, { usePersistedSettings: true });
+  const normalized = await normalizePersistedArchiveOptions('archive information');
   const { directory, enabled, mode, profile, autoClearDays, lastAutoClearAt, didAutoClear } = normalized;
-  if (enabled) {
-    await ensureDirectory(directory);
-  }
   const { fileCount, totalBytes } = await walkArchive(directory);
+  const manifest = await readArchiveManifest(directory);
+  const quarantined = manifest.files.filter((entry) => entry.quarantinePath);
+  const quarantineBytes = quarantined.reduce((total, entry) => total + (Number(entry.size) || 0), 0);
   return {
     enabled,
     profile,
@@ -737,29 +866,34 @@ async function getArchiveInfo(archiveOptions = {}) {
     lastAutoClearAt,
     didAutoClear: Boolean(didAutoClear),
     fileCount,
-    totalBytes
+    totalBytes,
+    quarantineDirectory: path.join(directory, '.omelette-quarantine'),
+    quarantineBytes,
+    quarantineNeedsReview: quarantineBytes > 1024 * 1024 * 1024
+      || quarantined.some((entry) => Date.parse(entry.quarantinedAt) < Date.now() - 30 * 86400000),
+    quarantinePolicy: 'Retained until manually reviewed; review after 30 days or 1 GiB. No automatic deletion.'
   };
 }
 
-async function clearArchive() {
-  const normalized = await normalizePersistedArchiveOptions('archive clear', { requireEnabled: true });
-  const directory = normalized.directory;
-  await ensureDirectory(directory);
-  await assertArchiveDirectoryContentsSafe(directory);
-  const entries = await fs.promises.readdir(directory, { withFileTypes: true });
-  await Promise.all(entries.map(async (entry) => {
-    const entryPath = path.join(directory, entry.name);
-    await fs.promises.rm(entryPath, { recursive: true, force: true });
-  }));
-  return getArchiveInfo({
-    ...normalized,
-    lastAutoClearAt: normalized.autoClearDays > 0 ? new Date().toISOString() : normalized.lastAutoClearAt
-  });
+function clearArchive(options = {}) {
+  return serializeArchiveOperation(() => clearArchiveFiles(options));
 }
 
-ipcMain.handle('media:pick', async (_event, options = {}) => {
+async function clearArchiveFiles(options = {}) {
+  const normalized = await normalizePersistedArchiveOptions('archive clear', { requireEnabled: true });
+  await quarantineArchiveFiles(normalized, options);
+  await stateStore.updateArchiveSettings({
+    lastAutoClearAt: normalized.autoClearDays > 0 ? new Date().toISOString() : normalized.lastAutoClearAt
+  });
+  return getArchiveInfo();
+}
+
+// Electron 43+ no longer restores the native dialog's last-used directory.
+ipcMain.handle('media:pick', trustedIpc('media:pick', async (_event, options = {}) => {
+  const savedState = await stateStore.loadRendererState();
   const result = await dialog.showOpenDialog({
     title: 'Select media',
+    defaultPath: savedState.settings?.lastMediaDirectory || undefined,
     properties: ['openFile', 'multiSelections'],
     filters: [
       { name: 'Media', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'mp4', 'mov', 'm4v', 'avi'] }
@@ -770,8 +904,11 @@ ipcMain.handle('media:pick', async (_event, options = {}) => {
     return { canceled: true };
   }
 
+  await stateStore.updateMediaDirectory(path.dirname(result.filePaths[0]));
+  await assetAccess.grantMedia(result.filePaths);
   if (options?.archive?.enabled) {
     const archived = await archiveSelectedFiles(result.filePaths, options.archive);
+    await assetAccess.grantMedia(archived.paths);
     return {
       canceled: false,
       path: archived.paths[0],
@@ -786,20 +923,22 @@ ipcMain.handle('media:pick', async (_event, options = {}) => {
     paths: result.filePaths,
     archiveInfo: await getArchiveInfo(options?.archive || {})
   };
-});
+}));
 
-ipcMain.handle('media:archive', async (_event, filePaths = [], archiveOptions = {}) => {
+ipcMain.handle('media:archive', trustedIpc('media:archive', async (_event, filePaths = [], archiveOptions = {}, archiveContext = {}) => {
   const paths = Array.isArray(filePaths) ? filePaths : [filePaths];
-  const archived = await archiveSelectedFiles(paths.filter(Boolean), archiveOptions);
+  await assetAccess.assertMedia(paths, await stateStore.loadRendererState());
+  const archived = await archiveSelectedFiles(paths.filter(Boolean), archiveOptions, archiveContext);
+  await assetAccess.grantMedia(archived.paths);
   return {
     canceled: false,
     path: archived.paths[0] || '',
     paths: archived.paths,
     archiveInfo: archived.info
   };
-});
+}));
 
-ipcMain.handle('archive:select-directory', (event, currentDirectory = '') => {
+ipcMain.handle('archive:select-directory', trustedIpc('archive:select-directory', async (event, currentDirectory = '') => {
   try {
     const parentWindow = BrowserWindow.fromWebContents(event.sender) || undefined;
     const selectedPaths = dialog.showOpenDialogSync(parentWindow, {
@@ -810,6 +949,7 @@ ipcMain.handle('archive:select-directory', (event, currentDirectory = '') => {
     if (!Array.isArray(selectedPaths) || selectedPaths.length === 0) {
       return { canceled: true };
     }
+    await assetAccess.grantDirectory(selectedPaths[0]);
     return { canceled: false, directory: selectedPaths[0] };
   } catch (error) {
     return {
@@ -817,13 +957,24 @@ ipcMain.handle('archive:select-directory', (event, currentDirectory = '') => {
       error: error?.message || 'Archive folder chooser could not be opened.'
     };
   }
-});
+}));
 
-ipcMain.handle('archive:get-info', async (_event, archiveOptions = {}) => getArchiveInfo(archiveOptions));
-ipcMain.handle('archive:clear', async (_event, archiveOptions = {}) => clearArchive(archiveOptions));
-ipcMain.handle('backend:invoke', async (_event, methodName, args = []) => {
-  return invokeBackendMethod(getBackendService(), methodName, args);
-});
+ipcMain.handle('archive:get-info', trustedIpc('archive:get-info', async (_event, archiveOptions = {}) => getArchiveInfo(archiveOptions)));
+ipcMain.handle('archive:clear', trustedIpc('archive:clear', async (_event, archiveOptions = {}) => clearArchive(archiveOptions)));
+ipcMain.handle('backend:invoke', trustedIpc('backend:invoke', async (_event, methodName, args = []) => {
+  const persisted = await stateStore.loadRendererState();
+  if (methodName === 'saveState') {
+    await assetAccess.assertMedia(mediaReferences(args[0]), persisted);
+    await assetAccess.assertDirectory(args[0]?.settings?.archive?.customDirectory || args[0]?.settings?.archive?.directory, persisted, getBasicArchiveDirectory());
+  }
+  if (['publishDirectPost', 'mutateScheduledContent'].includes(methodName)) {
+    await assetAccess.assertMedia(mediaReferences({ queueItems: [args[0]?.updates || args[0]] }), persisted);
+  }
+  if (methodName === 'importBackup') assetAccess.assertBackup(args[0]);
+  const result = await invokeBackendMethod(getBackendService(), methodName, args);
+  if (methodName === 'exportBackup' && result?.path) assetAccess.grantBackup(result.path);
+  return result;
+}));
 installDevLogMirrors();
 process.on('uncaughtException', (error) => {
   appendDevLog('error', 'Uncaught exception', error?.stack || error?.message || String(error));
@@ -862,6 +1013,35 @@ app.on('window-all-closed', () => {
   }
 });
 
-app.on('before-quit', () => {
+function handleBeforeQuit(event) {
   isQuitting = true;
-});
+  if (quitReady) return;
+  event.preventDefault();
+  if (shutdownPromise) return;
+  backendService?.stopPublisherLoop();
+  const slowShutdownTimer = setTimeout(() => {
+    dialog.showMessageBox({
+      type: 'info', title: 'Finishing Omelette operations',
+      message: 'Omelette is still finishing an operation.',
+      detail: 'It will close after existing work is saved. No new work is being accepted. Keeping it open avoids interrupting a delivery whose result is not yet known.',
+      buttons: ['Keep waiting']
+    }).catch(() => {});
+  }, 30_000);
+  shutdownPromise = (async () => {
+    // IPC admitted before Quit may still be validating input. Let those requests settle first.
+    await Promise.allSettled([...pendingIpcRequests]);
+    await backendService?.shutdown();
+    quitReady = true;
+    app.quit();
+  })().catch(() => {
+    appendDevLog('error', 'Shutdown could not confirm completion of saved work.');
+    dialog.showMessageBox({
+      type: 'error', title: 'Omelette could not finish closing',
+      message: 'Completion of an existing operation could not be confirmed.',
+      detail: 'Omelette has stopped accepting new work and has not retried any delivery. Keep the application open for investigation.',
+      buttons: ['OK']
+    }).catch(() => {});
+  }).finally(() => clearTimeout(slowShutdownTimer));
+}
+
+app.on('before-quit', handleBeforeQuit);

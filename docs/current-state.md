@@ -1,17 +1,12 @@
 # Omelette Current State
 
-## Summary
+## Current repair release — 2026-10-01
 
-Omelette is a working Electron app with a scheduler, queue/editor flows, Comment Generator tooling, archive handling, local persistence, and partial onboarding infrastructure already in place.
+Source version 0.7.5 introduces durable publication receipts and uncertainty holds, serialized cancellation/edit operations, stale-snapshot protection, recoverable archive cleanup, validated backup recovery, and fitted multi-image previews. The Worker identifies itself as 0.7.5-receipts-1 and requires migration 0003_publish_receipts.sql. The desktop Help menu shows its running version.
 
-The practical question is no longer "can these modules exist?"
-The practical question is "how stable, testable, and maintainable are the flows that already exist?"
+Local repair verification and packaging do not imply production deployment. Existing running Workflows must be inventoried before rollout; do not replay ambiguous jobs or restore old queue snapshots. Production tests need an explicitly designated test Page and 24 hours/two slots of observation. The historical duplicate reported on Your Favorite Transbian Auntie remains unattributed.
 
-## Phase
-
-Current phase: tuning and hardening.
-
-Deferred until last: Meta token onboarding completion and rollout.
+The older progress notes below describe the development baseline. Current release evidence is recorded in the Jane repair artifact directory and release handoff.
 
 ## Hardening Baseline Landed
 
@@ -48,6 +43,12 @@ Deferred until last: Meta token onboarding completion and rollout.
 - calendar and editor flows exist
 - publish-now flow exists, including local simulation paths when live token conditions are not available
 - connection and publishing status surfaces exist in the UI
+- scheduled Page posts now retain canonical Meta IDs and avoid treating photo object IDs as feed post IDs
+- first-comment delivery supports a hosted D1 job path with webhook-first and polling-fallback reconciliation
+- installs without a hosted connection retain duplicate-safe desktop comment delivery
+- cloud post handoff supports durable metadata/media upload, Workflow arming, offline publication, exact-comment confirmation, cancellation, replacement revisions, status refresh, and private-media cleanup
+- ambiguous Meta writes never fall back to a second local or cloud write
+- cloud ownership blocks competing local publish/edit/delete actions until cancellation is confirmed
 
 ### Comment Generator
 
@@ -62,15 +63,19 @@ Deferred until last: Meta token onboarding completion and rollout.
 - OAuth/token-management code exists
 - onboarding UI hooks exist
 - token/page testing paths exist
-- this is intentionally not the current milestone target
+- hosted onboarding now requests Page webhook metadata permission and can persist an encrypted hosted connection secret
+- cloud handoffs default off and can only be enabled after hosted onboarding is complete
+- non-secret Worker health reports D1, KV, R2, Workflow, and required configuration readiness
+- `docs/cloudflare-setup.md` and the bundled Help page document staging bindings, secrets, Meta configuration, canary validation, and rollback
+- staging bindings, secrets, Meta configuration, and a live test-Page canary have not yet been created or run
 
 ## Immediate Priorities
 
-1. improve reliability around archive, backup/import, and save/reload behaviour
-2. split oversized renderer/backend responsibilities into clearer feature boundaries
-3. add workflow-level verification for the main local app flows
-4. keep documentation aligned with the real state of the app
-5. return to Meta onboarding only after the local baseline is stable
+1. walk through the Cloudflare staging guide with explicit account/resource confirmation at each external gate
+2. resolve or work around the Wrangler 4.127.1 Windows dry-run exit hang without speculative dependency changes
+3. run the non-production Page matrix with Omelette closed before publication
+4. keep production disabled until the staging acceptance window passes
+5. set package version `0.7.0` and build an installer only after those gates pass
 
 ## Notes For Resuming
 

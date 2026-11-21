@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Omelette Help | Cloudflare Staging Setup</title>
+    <link rel="stylesheet" href="./help.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero">
+        <span class="eyebrow">v0.7.0 staging</span>
+        <h1>Set up Omelette on Cloudflare</h1>
+        <p>This guide stops before production. Complete one section at a time and use only a non-production Facebook Page.</p>
+        <nav class="nav">
+          <a href="./index.html">Help Home</a>
+          <a href="./getting-started.html">Getting Started</a>
+          <a href="./troubleshooting.html">Troubleshooting</a>
+        </nav>
+      </section>
+
+      <section class="panel callout">
+        <h2>Safety boundary</h2>
+        <p>Never paste secrets into chat, screenshots, tracked files, commands, or logs. Never enable <code>r2.dev</code>. Do not reuse staging resources for production.</p>
+      </section>
+
+      <section class="panel">
+        <h2>A. Before touching Cloudflare</h2>
+        <ol>
+          <li>Confirm the intended Cloudflare account and Workers Free plan.</li>
+          <li>Open <strong>Storage &amp; databases &gt; R2 &gt; Overview</strong> and complete R2 subscription checkout if required.</li>
+          <li>Create budget notifications before uploading media.</li>
+          <li>Confirm access to a non-production Page and Meta developer app.</li>
+        </ol>
+        <p>Staging names are <code>omelette-meta-staging</code>, <code>omelette-media-staging</code>, and <code>omelette-post-workflow-staging</code>.</p>
+      </section>
+
+      <section class="panel">
+        <h2>B. Authenticate Wrangler</h2>
+        <pre><code>npx wrangler --version
+npx wrangler login
+npx wrangler whoami</code></pre>
+        <p>Run from <code>J:\Jane\Omelette</code>. Expected Wrangler version: <code>4.127.1</code>. If browser login stalls, cancel and run <code>npx wrangler login --device</code>.</p>
+      </section>
+
+      <section class="panel">
+        <h2>C. Create staging resources</h2>
+        <pre><code>npx wrangler d1 create omelette-meta-staging --location oc
+npx wrangler kv namespace create OMELETTE_AUTH_HANDOFF_STAGING --config worker/wrangler.jsonc
+npx wrangler r2 bucket create omelette-media-staging --location oc</code></pre>
+        <p>An older <code>OMELETTE_AUTH_HANDOFF</code> namespace already exists; do not reuse it. Copy the returned staging D1 and staging KV IDs into <code>worker/wrangler.jsonc</code>. They are identifiers, not secrets. R2 must remain private Standard storage.</p>
+        <pre><code>npx wrangler d1 list
+npx wrangler kv namespace list
+npx wrangler r2 bucket list
+npx wrangler types worker/worker-configuration.d.ts --config worker/wrangler.jsonc</code></pre>
+      </section>
+
+      <section class="panel">
+        <h2>D. Apply D1 migrations</h2>
+        <pre><code>npx wrangler d1 migrations apply omelette-meta-staging --remote --config worker/wrangler.jsonc
+npx wrangler d1 migrations apply omelette-meta-staging --remote --config worker/wrangler.jsonc
+npx wrangler d1 execute omelette-meta-staging --remote --config worker/wrangler.jsonc --command "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"</code></pre>
+        <p>The second run must find no unapplied migration. Keep the database if migration fails; never delete and recreate it automatically.</p>
+      </section>
+
+      <section class="panel">
+        <h2>E. Public values and secrets</h2>
+        <p>Add public <code>META_APP_ID</code> and <code>META_REDIRECT_URI</code> values to <code>vars</code> in Wrangler config. Never store the following as vars:</p>
+        <ul>
+          <li><code>META_APP_SECRET</code></li>
+          <li><code>META_WEBHOOK_VERIFY_TOKEN</code></li>
+          <li><code>OMELETTE_TOKEN_ENCRYPTION_KEY</code></li>
+          <li><code>OMELETTE_CONTENT_ENCRYPTION_KEY</code></li>
+        </ul>
+        <pre><code>npx wrangler secret put META_APP_SECRET --config worker/wrangler.jsonc
+npx wrangler secret put META_WEBHOOK_VERIFY_TOKEN --config worker/wrangler.jsonc
+powershell -ExecutionPolicy Bypass -File worker\scripts\set-generated-secret.ps1 -Name OMELETTE_TOKEN_ENCRYPTION_KEY
+powershell -ExecutionPolicy Bypass -File worker\scripts\set-generated-secret.ps1 -Name OMELETTE_CONTENT_ENCRYPTION_KEY</code></pre>
+        <p>Enter the Meta app secret directly into Wrangler. Create the webhook verify token in a password manager and enter the same value directly in Wrangler and Meta. Do not rotate encryption keys without migrating existing encrypted data.</p>
+      </section>
+
+      <section class="panel">
+        <h2>F. Configure Meta</h2>
+        <ul>
+          <li>OAuth redirect: <code>https://&lt;staging-worker-host&gt;/omelette/auth/callback</code></li>
+          <li>Webhook callback: <code>https://&lt;staging-worker-host&gt;/omelette/meta/webhook</code></li>
+          <li>Subscribe the test Page to <code>feed</code>.</li>
+          <li>Use the Page scopes listed by Omelette's onboarding screen.</li>
+        </ul>
+        <p>If verification fails, compare values directly in the two dashboards. Never paste the verify token into diagnostics.</p>
+      </section>
+
+      <section class="panel">
+        <h2>G. Deploy and prove health</h2>
+        <pre><code>npm run verify
+npx wrangler deploy --dry-run --config worker/wrangler.jsonc
+npx wrangler deploy --config worker/wrangler.jsonc
+Invoke-RestMethod "https://&lt;staging-worker-host&gt;/omelette/auth/health"</code></pre>
+        <p>Deployment is an explicit user gate. Health must report <code>ready: true</code> and true readiness for D1, KV, R2, Workflow, and required configuration without returning secret values.</p>
+        <p>Known issue: on this Windows machine, Wrangler 4.127.1 may print a valid dry-run and then remain open after its exit message.</p>
+      </section>
+
+      <section class="panel">
+        <h2>H. One staging canary</h2>
+        <ol>
+          <li>Connect Omelette to only the test Page.</li>
+          <li>Enable cloud handoffs for newly created posts.</li>
+          <li>Create one future single-image post with at least 30 minutes lead time.</li>
+          <li>Wait for <strong>Cloud armed | Safe to close</strong>, then close Omelette.</li>
+          <li>Confirm one post, one comment when supplied, a completed D1 job, and R2 deletion.</li>
+        </ol>
+        <pre><code>npx wrangler workflows instances describe omelette-post-workflow-staging &lt;workflow-instance-id&gt; --config worker/wrangler.jsonc</code></pre>
+        <p>If a write is ambiguous, do not retry manually. Leave it in reconciliation or needs-attention.</p>
+      </section>
+
+      <section class="panel">
+        <h2>I. Stop and rollback</h2>
+        <p>Disable new handoffs in Settings. Existing armed jobs remain observable and cancellable. If cancellation conflicts with publishing/live state, do not publish locally.</p>
+        <p>Roll back Worker code by version while preserving D1 and R2. Never delete cloud state as rollback. Production requires entirely separate resources and approval.</p>
+      </section>
+
+      <section class="panel callout">
+        <h2>Free-tier snapshot</h2>
+        <p>As of 2026-09-01: Workers Free is 100,000 requests/day; D1 Free is 5 million rows read/day, 100,000 rows written/day, and 5 GB; R2 Standard includes 10 GB-month, 1 million Class A, and 10 million Class B operations monthly. Recheck official pricing before production.</p>
+      </section>
+    </main>
+  </body>
+</html>

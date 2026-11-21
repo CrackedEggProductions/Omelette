@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "omelette-meta-worker-staging",
+  "main": "src/entry.js",
+  "compatibility_date": "2026-08-28",
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "META_APP_ID": "926996993654397",
+    "META_REDIRECT_URI": "https://omelette-meta-worker-staging.rochelle-0c9.workers.dev/omelette/auth/callback"
+  },
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "OMELETTE_DB",
+      "database_name": "omelette-meta-staging",
+      "database_id": "af129743-ba77-493e-aa95-35c591f99c99",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "OMELETTE_AUTH_HANDOFF",
+      "id": "162578ef153346268803426f2293718c"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "OMELETTE_MEDIA_BUCKET",
+      "bucket_name": "omelette-media-staging"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "omelette-post-workflow-staging",
+      "binding": "OMELETTE_POST_WORKFLOW",
+      "class_name": "PostWorkflow"
+    }
+  ]
+}

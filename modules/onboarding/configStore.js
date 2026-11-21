@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('crypto');
 const { resolveOmeletteDataDir } = require('../../src/shared/data-paths');
 
 let safeStorage = null;
@@ -12,25 +13,34 @@ const CONFIG_FILE = path.join(CONFIG_DIR, 'omelette-config.json');
 const SECURE_SENTINEL = '__omelette_secure_v1__';
 const SECURE_STORAGE_ERROR_CODE = 'OMELETTE_SECURE_STORAGE_UNAVAILABLE';
 const CREDENTIAL_DECRYPT_ERROR_CODE = 'OMELETTE_CREDENTIAL_DECRYPT_FAILED';
+let configChain = Promise.resolve();
+
+function enqueueConfig(task) {
+  const result = configChain.then(task, task);
+  configChain = result.catch(() => {});
+  return result;
+}
 const SECRET_FIELDS = [
   'appSecret',
   'systemUserToken',
   'userAccessToken',
   'longLivedUserAccessToken',
   'pageToken',
+  'connectionSecret',
   'pendingOAuthState'
 ];
 
 function canUseSafeStorage(storage = safeStorage) {
   try {
-    return Boolean(storage && typeof storage.isEncryptionAvailable === 'function' && storage.isEncryptionAvailable());
+    return Boolean(storage && typeof storage.isEncryptionAvailable === 'function' && storage.isEncryptionAvailable()
+      && (typeof storage.getSelectedStorageBackend !== 'function' || storage.getSelectedStorageBackend() !== 'basic_text'));
   } catch {
     return false;
   }
 }
 
 function createSecureStorageError() {
-  const error = new Error('Windows secure credential storage is unavailable. Omelette refused to save Meta credentials as plaintext.');
+  const error = new Error('Secure credential storage is unavailable. Unlock your system keychain or wallet (KWallet or Secret Service on Linux), then retry. Omelette refused to save Meta credentials without secure encryption.');
   error.code = SECURE_STORAGE_ERROR_CODE;
   return error;
 }
@@ -129,14 +139,14 @@ async function ensureConfigDir() {
   }
 }
 
-async function readConfig() {
+async function readConfigUnlocked() {
   await ensureConfigDir();
   try {
     const raw = await fs.promises.readFile(CONFIG_FILE, 'utf8');
     const parsed = JSON.parse(raw);
     const restored = restoreConfig(parsed);
     if (hasPlaintextSecrets(parsed) && canUseSafeStorage()) {
-      await writeConfig(restored);
+      await writeConfigUnlocked(restored);
       restored.__secureStorage = { mode: 'electron-safe-storage' };
     }
     return restored;
@@ -148,12 +158,34 @@ async function readConfig() {
   }
 }
 
-async function writeConfig(data) {
+async function writeConfigUnlocked(data) {
   await ensureConfigDir();
   const protectedConfig = protectConfig(data || {});
-  const tempPath = `${CONFIG_FILE}.tmp`;
-  await fs.promises.writeFile(tempPath, JSON.stringify(protectedConfig, null, 2), 'utf8');
-  await fs.promises.rename(tempPath, CONFIG_FILE);
+  const tempPath = `${CONFIG_FILE}.${randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(tempPath, JSON.stringify(protectedConfig, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await fs.promises.rename(tempPath, CONFIG_FILE);
+  } finally {
+    // Only this operation's newly created temporary ciphertext may be discarded.
+    await fs.promises.unlink(tempPath).catch(() => {});
+  }
+}
+
+function readConfig() {
+  return enqueueConfig(readConfigUnlocked);
+}
+
+function writeConfig(data) {
+  return enqueueConfig(() => writeConfigUnlocked(data));
+}
+
+function updateConfig(partial) {
+  return enqueueConfig(async () => {
+    const current = await readConfigUnlocked();
+    const next = { ...current, ...partial };
+    await writeConfigUnlocked(next);
+    return next;
+  });
 }
 
 module.exports = {
@@ -162,6 +194,7 @@ module.exports = {
   canUseSafeStorage,
   readConfig,
   writeConfig,
+  updateConfig,
   _internal: {
     hasPlaintextSecrets,
     protectConfig,

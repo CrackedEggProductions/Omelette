@@ -2,10 +2,16 @@ node_modules/
 .npm-cache/
 config/
 dist/
+dist.bak-*/
 build/*
 !build/icon.ico
 !build/tray-icon.ico
+!build/icon.png
+!build/tray-icon.png
 Archive/
 *.log
 .omx-build-dist*.log
 Screens/
+*.bak-*
+worker/.dev.vars*
+worker/.wrangler/

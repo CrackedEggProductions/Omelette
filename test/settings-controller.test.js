@@ -52,6 +52,8 @@ function createSettingsHarness(overrides = {}) {
     settingsAppId: createElement(),
     settingsAppSecret: createElement(),
     settingsRedirectUri: createElement(),
+    settingsHostedPublishingEnabled: createElement(),
+    hostedPublishingStatus: createElement(),
     connectionStatus: createElement(),
     onboardingStatus: createElement(),
     onboardingWizardSummary: createElement(),
@@ -128,6 +130,7 @@ function createSettingsHarness(overrides = {}) {
           appSecret: 'stored-secret',
           redirectUri: 'https://stored-redirect'
         }),
+        setHostedPublishingEnabled: async (enabled) => ({ hostedPublishingEnabled: enabled, hostedPublishingReady: true }),
         getDiagnostics: async () => ({
           appConfigured: true,
           hasUserToken: true,
@@ -168,7 +171,8 @@ function createSettingsHarness(overrides = {}) {
     controller,
     counts,
     elements,
-    state
+    state,
+    windowObject
   };
 }
 
@@ -463,3 +467,55 @@ test('settings controller loads onboarding config into internal state', async ()
   assert.equal(harness.state.data.settings.appId, 'stored-app-id');
   assert.equal(harness.state.data.settings.redirectUri, 'https://stored-redirect');
 });
+
+test('settings controller keeps cloud publishing off until explicitly enabled', async () => {
+  const harness = createSettingsHarness();
+  harness.windowObject.schedulerApi.onboarding.getConfig = async () => ({
+    appId: 'app-id', redirectUri: 'https://worker.example/omelette/auth/callback',
+    hostedPublishingEnabled: false, hostedPublishingReady: true
+  });
+  const toggles = [];
+  harness.windowObject.schedulerApi.onboarding.setHostedPublishingEnabled = async (enabled) => {
+    toggles.push(enabled);
+    return { hostedPublishingEnabled: enabled, hostedPublishingReady: true };
+  };
+
+  await harness.controller.loadOnboardingConfig();
+  assert.equal(harness.elements.settingsHostedPublishingEnabled.checked, false);
+  assert.match(harness.elements.hostedPublishingStatus.textContent, /Ready but disabled/);
+
+  harness.elements.settingsHostedPublishingEnabled.checked = true;
+  await harness.controller.onHostedPublishingToggle();
+  assert.deepEqual(toggles, [true]);
+  assert.equal(harness.state.data.settings.hostedPublishingEnabled, true);
+  assert.match(harness.elements.hostedPublishingStatus.textContent, /Enabled for newly created posts/);
+});
+
+for (const action of ['startOnboarding', 'saveOnboardingSelection']) {
+  test(`settings controller ${action} refreshes cloud readiness and warns about failed webhooks`, async () => {
+    const harness = createSettingsHarness();
+    const pages = [{ id: 'page-1', name: 'Main Page' }];
+    const onboarding = harness.windowObject.schedulerApi.onboarding;
+    let ready = false;
+    onboarding.getConfig = async () => ({ hostedPublishingReady: ready, hostedPublishingEnabled: false });
+    onboarding.startWizard = onboarding.saveSelection = async () => {
+      ready = true;
+      return { ok: true, pages };
+    };
+    onboarding.getDiagnostics = async () => ({
+      webhookSubscriptionCount: 0,
+      webhookSubscriptionTotal: 1,
+      webhookFallbackRequired: true
+    });
+    harness.windowObject.schedulerApi.testAllConnections = async () => ({ pages, results: [] });
+    harness.state.onboardingWizard.selectedPageIds = ['page-1'];
+    await harness.controller.loadOnboardingConfig();
+    assert.equal(harness.elements.settingsHostedPublishingEnabled.disabled, true);
+
+    await harness.controller[action]();
+
+    assert.equal(harness.elements.settingsHostedPublishingEnabled.disabled, false);
+    assert.equal(harness.elements.settingsHostedPublishingEnabled.checked, false);
+    assert.match(harness.elements.onboardingStatus.textContent, /1 Page webhook subscription\(s\) failed/);
+  });
+}

@@ -99,6 +99,7 @@
         `Token expiry: ${escapeHtml(expiresAt)}`,
         `Granted scopes: ${escapeHtml(scopes)}`,
         `Secret storage: ${escapeHtml(diagnostics.storageMode || 'Unknown')}`,
+        `Hosted Page webhooks: ${escapeHtml(String(diagnostics.webhookSubscriptionCount || 0))}/${escapeHtml(String(diagnostics.webhookSubscriptionTotal || 0))}${diagnostics.webhookFallbackRequired ? ' (polling fallback active)' : ''}`,
         `Connected Pages: ${escapeHtml(String(diagnostics.pageCount || 0))}`,
         `Default Page: ${escapeHtml(diagnostics.defaultPageId || 'Not selected')}`,
         diagnostics.lastOnboardingError ? `Last onboarding issue: ${escapeHtml(diagnostics.lastOnboardingError)}` : ''
@@ -310,13 +311,58 @@
       renderOnboardingWizard();
     }
 
+    function warnAboutWebhookSubscriptions() {
+      const diagnostics = ensureOnboardingWizardState().diagnostics;
+      if (diagnostics?.webhookFallbackRequired) {
+        const failedCount = diagnostics.webhookSubscriptionTotal - diagnostics.webhookSubscriptionCount;
+        elements.onboardingStatus.textContent += ` ${failedCount} Page webhook subscription(s) failed. Reconnect Facebook to grant Page permissions, then finish onboarding again.`;
+      }
+    }
+
     async function loadOnboardingConfig() {
       try {
         const config = await windowObject.schedulerApi.onboarding.getConfig();
         state.data.settings.appId = config?.appId || state.data.settings.appId || '';
         state.data.settings.redirectUri = config?.redirectUri || state.data.settings.redirectUri || '';
+        state.data.settings.hostedPublishingEnabled = config?.hostedPublishingEnabled === true;
+        if (elements.settingsHostedPublishingEnabled) {
+          elements.settingsHostedPublishingEnabled.checked = config?.hostedPublishingEnabled === true;
+          elements.settingsHostedPublishingEnabled.disabled = config?.hostedPublishingReady !== true && config?.hostedPublishingEnabled !== true;
+        }
+        if (elements.hostedPublishingStatus) {
+          elements.hostedPublishingStatus.textContent = config?.hostedPublishingEnabled
+            ? 'Enabled for newly created posts. Existing queue items remain local.'
+            : config?.hostedPublishingReady
+              ? 'Ready but disabled. Existing queue items remain local.'
+              : 'Disabled until hosted Meta onboarding is complete.';
+        }
       } catch {}
       renderOnboardingWizard();
+    }
+
+    async function onHostedPublishingToggle() {
+      if (!elements.settingsHostedPublishingEnabled) return;
+      const enabled = elements.settingsHostedPublishingEnabled.checked;
+      elements.settingsHostedPublishingEnabled.disabled = true;
+      if (elements.hostedPublishingStatus) {
+        elements.hostedPublishingStatus.textContent = enabled ? 'Enabling cloud handoffs...' : 'Disabling new cloud handoffs...';
+      }
+      try {
+        const config = await windowObject.schedulerApi.onboarding.setHostedPublishingEnabled(enabled);
+        state.data.settings.hostedPublishingEnabled = config?.hostedPublishingEnabled === true;
+        elements.settingsHostedPublishingEnabled.checked = state.data.settings.hostedPublishingEnabled;
+        if (elements.hostedPublishingStatus) {
+          elements.hostedPublishingStatus.textContent = state.data.settings.hostedPublishingEnabled
+            ? 'Enabled for newly created posts. Existing queue items remain local.'
+            : 'Disabled. Existing queue items remain local.';
+        }
+      } catch (error) {
+        elements.settingsHostedPublishingEnabled.checked = false;
+        state.data.settings.hostedPublishingEnabled = false;
+        if (elements.hostedPublishingStatus) elements.hostedPublishingStatus.textContent = error?.message || 'Cloud publishing could not be changed.';
+      } finally {
+        elements.settingsHostedPublishingEnabled.disabled = false;
+      }
     }
 
     async function submitSettings(event) {
@@ -351,6 +397,8 @@
           renderOnboardingWizard();
           await refreshPageStatuses();
           await loadOnboardingDiagnostics();
+          warnAboutWebhookSubscriptions();
+          await loadOnboardingConfig();
           await persist();
         } else {
           elements.onboardingStatus.textContent = result?.message || 'Onboarding wizard did not complete.';
@@ -397,6 +445,8 @@
         elements.onboardingStatus.textContent = `Onboarding finished with ${result.pages?.length || 0} selected Page(s).`;
         await refreshPageStatuses();
         await loadOnboardingDiagnostics();
+        warnAboutWebhookSubscriptions();
+        await loadOnboardingConfig();
         await persist();
       } catch (error) {
         elements.onboardingStatus.textContent = error?.message || 'Could not save the selected Pages.';
@@ -405,6 +455,7 @@
 
     return {
       onOnboardingWizardChange,
+      onHostedPublishingToggle,
       loadOnboardingConfig,
       loadOnboardingDiagnostics,
       refreshOnboardingPages,

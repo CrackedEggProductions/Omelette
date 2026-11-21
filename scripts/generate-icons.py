@@ -18,6 +18,8 @@ def main() -> None:
         for target in TARGETS:
             target.parent.mkdir(parents=True, exist_ok=True)
             icon.save(target, format="ICO", sizes=SIZES)
+        icon.resize((512, 512), Image.Resampling.LANCZOS).save(ROOT / "build" / "icon.png")
+        icon.resize((64, 64), Image.Resampling.LANCZOS).save(ROOT / "build" / "tray-icon.png")
 
 
 if __name__ == "__main__":

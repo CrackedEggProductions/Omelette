@@ -6,6 +6,7 @@ const oauth = require('./oauth-client');
 class OnboardingManager {
   constructor() {
     this.cache = null;
+    this.configChain = Promise.resolve();
     this.defaults = {
       redirectUri: oauth.DEFAULT_REDIRECT_URI,
       scopes: oauth.DEFAULT_SCOPES
@@ -13,6 +14,7 @@ class OnboardingManager {
   }
 
   async getConfig() {
+    await this.configChain;
     if (!this.cache) {
       this.cache = await configStore.readConfig();
     }
@@ -20,11 +22,13 @@ class OnboardingManager {
   }
 
   async persistConfig(partial) {
-    const current = await this.getConfig();
-    const next = { ...(current || {}), ...(partial || {}) };
-    await configStore.writeConfig(next);
-    this.cache = next;
-    return next;
+    const update = this.configChain.then(async () => {
+      const next = await configStore.updateConfig(partial || {});
+      this.cache = next;
+      return next;
+    });
+    this.configChain = update.catch(() => {});
+    return update;
   }
 
   async configureApp({ appId, appSecret, redirectUri, scopes, systemUserToken } = {}) {
@@ -60,7 +64,11 @@ class OnboardingManager {
   }
 
   getScopes(config) {
-    return (config?.scopes && Array.isArray(config.scopes) ? config.scopes : this.defaults.scopes).slice();
+    const configuredScopes = Array.isArray(config?.scopes) ? config.scopes : this.defaults.scopes;
+    if (oauth.isLocalRedirectUri(config?.redirectUri || this.defaults.redirectUri)) {
+      return configuredScopes.slice();
+    }
+    return [...new Set([...this.defaults.scopes, ...configuredScopes])];
   }
 
   getStoredUserToken(config = {}) {
@@ -96,6 +104,8 @@ class OnboardingManager {
 
   buildDiagnostics(config = {}) {
     const pages = this.getStoredPagesFromConfig(config);
+    const subscriptions = Array.isArray(config.hostedWebhookSubscriptions) ? config.hostedWebhookSubscriptions : [];
+    const webhookSubscriptionCount = subscriptions.filter((entry) => entry?.subscribed === true).length;
     const tokenStatus = this.classifyUserTokenStatus(config);
     const redirectUri = config.redirectUri || this.defaults.redirectUri;
     const usesHostedCallback = !oauth.isLocalRedirectUri(redirectUri);
@@ -114,6 +124,11 @@ class OnboardingManager {
       lastPageChangeAt: config.lastPageChangeAt || '',
       lastOAuthStateValidatedAt: config.lastOAuthStateValidatedAt || '',
       lastOnboardingError: config.lastOnboardingError || '',
+      connectionId: config.connectionId || '',
+      hasHostedConnectionSecret: Boolean(config.connectionSecret),
+      webhookSubscriptionCount,
+      webhookSubscriptionTotal: subscriptions.length,
+      webhookFallbackRequired: subscriptions.length > 0 && webhookSubscriptionCount < subscriptions.length,
       defaultPageId: config.pageId || '',
       pageCount: pages.length
     };
@@ -297,6 +312,8 @@ class OnboardingManager {
   async persistHostedOnboardingResult(handoff = {}, oauthState = '') {
     const userToken = String(handoff.userAccessToken || '').trim();
     const longLivedUserToken = String(handoff.longLivedUserAccessToken || userToken || '').trim();
+    const connectionId = String(handoff.connectionId || '').trim();
+    const connectionSecret = String(handoff.connectionSecret || '').trim();
     const pages = Array.isArray(handoff.pages) ? handoff.pages : [];
     if (!longLivedUserToken || !pages.length) {
       throw new Error('Hosted callback did not return a user token and Pages.');
@@ -310,6 +327,9 @@ class OnboardingManager {
       userTokenIsLongLived: Boolean(handoff.userTokenIsLongLived || longLivedUserToken),
       userTokenExpiresAt: expiresAt,
       grantedScopes: Array.isArray(handoff.grantedScopes) ? handoff.grantedScopes : this.getScopes(await this.getConfig()),
+      connectionId,
+      connectionSecret,
+      hostedWebhookSubscriptions: Array.isArray(handoff.subscriptionResults) ? handoff.subscriptionResults : [],
       lastOnboardedAt: new Date().toISOString(),
       lastOAuthStateValidatedAt: oauthState ? new Date().toISOString() : '',
       lastOnboardingError: ''
@@ -355,6 +375,20 @@ class OnboardingManager {
     const selectedDefaultId = selectedPages.some((page) => page.id === defaultPageId)
       ? defaultPageId
       : selectedPages[0].id;
+    const config = await this.getConfig();
+    if (config.connectionId && config.connectionSecret && !oauth.isLocalRedirectUri(config.redirectUri || this.defaults.redirectUri)) {
+      const hostedSelection = await oauth.syncHostedPageSelection({
+        redirectUri: config.redirectUri || this.defaults.redirectUri,
+        connectionId: config.connectionId,
+        connectionSecret: config.connectionSecret,
+        pageIds: selectedPages.map((page) => page.id)
+      });
+      await this.persistConfig({
+        hostedWebhookSubscriptions: Array.isArray(hostedSelection?.subscriptionResults)
+          ? hostedSelection.subscriptionResults
+          : []
+      });
+    }
     await this.persistPages(selectedPages, selectedDefaultId);
     return {
       ok: true,

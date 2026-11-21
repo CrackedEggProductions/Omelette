@@ -10,8 +10,8 @@
     <main class="shell">
       <section class="hero">
         <span class="eyebrow">Release Notes</span>
-        <h1>Omelette v0.5.13</h1>
-        <p>This release prevents Windows startup timing from making healthy Meta Page connections look disconnected.</p>
+        <h1>Omelette v0.6.1</h1>
+        <p>This release binds calendar posts to exact time slots and adds predictable recovery when a local publish is interrupted.</p>
         <nav class="nav">
           <a href="./index.html">Help Home</a>
           <a href="./getting-started.html">Getting Started</a>
@@ -22,11 +22,11 @@
       <section class="panel">
         <h2>Highlights</h2>
         <ul>
-          <li>Temporary DNS, VPN, Wi-Fi, and Meta service failures now show a neutral retrying state instead of a red authentication failure.</li>
-          <li>Transient Page checks retry automatically every five seconds until the connection recovers.</li>
-          <li>An already-validated Page stays green during a temporary outage while Omelette retries in the background.</li>
-          <li>Red Page indicators are reserved for confirmed Meta token rejection.</li>
-          <li>The onboarding action says <strong>Reconnect Meta</strong> only when token diagnostics actually require reconnection.</li>
+          <li>Posts created from a calendar block retain that block's exact date, time, and slot identity instead of relying on queue projection.</li>
+          <li>Explicit future assignments cannot be consumed by older overdue slots.</li>
+          <li>Transient local publishing failures retry every five minutes for up to one hour.</li>
+          <li>After one hour, a still-failing post moves to the next matching daily slot and cascades later assignments forward without changing other schedule lanes.</li>
+          <li>Permanent authentication, permission, and media failures remain in place for manual attention.</li>
         </ul>
       </section>
 
@@ -34,9 +34,9 @@
         <h2>Recommended rollout checks</h2>
         <ol>
           <li>Install or run the packaged build once and confirm Omelette appears in Windows startup apps.</li>
-          <li>Restart Windows and open Omelette from the tray while networking is still settling.</li>
-          <li>Confirm temporary Page checks are neutral and become green automatically without reconnecting Meta.</li>
-          <li>Open the Help menu and confirm the bundled release notes page reports v0.5.13.</li>
+          <li>Open the Help menu and confirm the bundled release notes page reports v0.6.1.</li>
+          <li>Confirm an existing Meta connection still loads and Page status diagnostics remain healthy.</li>
+          <li>Create a post from a future calendar block and confirm the composer shows that block's exact local date and time.</li>
         </ol>
       </section>
     </main>

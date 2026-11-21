@@ -36,6 +36,10 @@ Omelette currently runs as an Electron app with a fairly direct renderer -> prel
   - `modules/comment-generator/comment-schema.js` owns bucket and entry behaviour
 - **Onboarding**
   - `modules/onboarding/*` owns Meta app configuration, OAuth flow, token storage, and Page testing helpers
+- **Hosted first-comment delivery**
+  - `src/backend/hosted-comment-client.js` registers and reconciles idempotent comment jobs through the hosted Worker
+  - `worker/src/*` owns OAuth handoff, signed Page webhooks, D1 job state, canonical live-post resolution, and comment deduplication
+  - the desktop publisher loop remains a fallback when no hosted connection is configured
 
 ## Persistence And Files
 
@@ -46,7 +50,7 @@ Omelette currently runs as an Electron app with a fairly direct renderer -> prel
 ## Verification Baseline
 
 - `npm run check` validates syntax across the main JavaScript files
-- `npm test` covers archive settings, credential encryption, IPC and renderer contracts, publish policy, Comment Generator, scheduler service, and state-store layers
+- `npm test` covers archive settings, credential encryption, IPC and renderer contracts, publish policy, Comment Generator, scheduler service, state-store, and Worker contracts
 - `npm run verify` runs the combined baseline
 
 ## Next Architecture Work

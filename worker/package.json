@@ -1,0 +1,5 @@
+{
+  "name": "omelette-meta-worker",
+  "private": true,
+  "type": "module"
+}

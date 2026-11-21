@@ -1,3 +1,5 @@
+// Legacy deployment snapshot. Canonical source: ../worker/src/index.js.
+// Do not deploy this file for hosted first-comment delivery.
 const HANDOFF_TTL_SECONDS = 10 * 60;
 const GRAPH_VERSION = "v22.0";
 const LOCAL_HANDOFF_URL = "http://localhost:45120/omelette-auth-complete";

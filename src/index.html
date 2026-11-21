@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; media-src 'self' file: blob:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Omelette</title>
     <link rel="stylesheet" href="./styles.css" />
@@ -171,6 +172,14 @@
               </div>
             </div>
             <div id="onboarding-status" class="muted">Meta onboarding not started.</div>
+            <div class="card stack">
+              <strong>Cloud Publishing Staging</strong>
+              <label class="row compact-row">
+                <input id="settings-hosted-publishing-enabled" type="checkbox" />
+                <span>Enable cloud handoffs for newly created posts</span>
+              </label>
+              <div id="hosted-publishing-status" class="muted">Disabled. Existing queue items remain local.</div>
+            </div>
           </div>
         </form>
         <div class="settings-tools">
@@ -230,14 +239,14 @@
               <select id="queue-type" required>
                 <option value="text">Text</option>
                 <option value="image">Image</option>
-                <option value="video">Video</option>
               </select>
               <textarea id="queue-text" rows="7" placeholder="Post copy" required></textarea>
               <div class="media-box">
                 <div class="section-head inline">
                   <strong>Media</strong>
                   <div class="row compact-row">
-                    <button id="pick-media-button" class="button button-secondary" type="button">Choose file</button>
+                    <button id="pick-media-button" class="button button-secondary" type="button">Add images</button>
+                    <button id="clear-media-button" class="button button-secondary" type="button">Clear all</button>
                     <button id="open-emoji-button" class="button button-secondary" type="button">Emojis</button>
                   </div>
                 </div>
@@ -283,17 +292,18 @@
         </div>
         <form id="post-editor-form" class="stack">
           <div id="post-editor-category-banner" class="card">Category</div>
+          <div id="post-editor-delivery" class="card" aria-live="polite"></div>
           <select id="post-editor-type" required>
             <option value="text">Text</option>
             <option value="image">Image</option>
-            <option value="video">Video</option>
           </select>
           <textarea id="post-editor-text" rows="6" placeholder="Post copy" required></textarea>
           <div class="media-box">
             <div class="section-head inline">
               <strong>Media</strong>
               <div class="row compact-row">
-                <button id="post-editor-pick-media" class="button button-secondary" type="button">Choose file</button>
+                <button id="post-editor-pick-media" class="button button-secondary" type="button">Add images</button>
+                <button id="post-editor-clear-media" class="button button-secondary" type="button">Clear all</button>
                 <button id="post-editor-open-emoji" class="button button-secondary" type="button">Emojis</button>
               </div>
             </div>

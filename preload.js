@@ -11,14 +11,27 @@ const archiveBridge = {
 };
 
 const schedulerApi = {
+  onStateChanged: (callback) => {
+    if (typeof callback !== 'function') throw new TypeError('A state-change callback is required.');
+    const listener = (_event, update) => {
+      if (Number.isSafeInteger(update?.stateRevision) && update.stateRevision >= 0) {
+        callback({ stateRevision: update.stateRevision });
+      }
+    };
+    ipcRenderer.on('backend:state-changed', listener);
+    return () => ipcRenderer.removeListener('backend:state-changed', listener);
+  },
   loadState: () => invokeBackend('loadState'),
   saveState: (state) => invokeBackend('saveState', state),
+  mutateScheduledContent: (request) => invokeBackend('mutateScheduledContent', request),
   exportBackup: () => invokeBackend('exportBackup'),
   importBackup: (path) => invokeBackend('importBackup', path),
   pickMedia: (options) => ipcRenderer.invoke('media:pick', options),
-  archiveMedia: (filePaths, archiveOptions) => ipcRenderer.invoke('media:archive', filePaths, archiveOptions),
+  archiveMedia: (filePaths, archiveOptions, archiveContext) => ipcRenderer.invoke('media:archive', filePaths, archiveOptions, archiveContext),
   runPublisherNow: () => invokeBackend('runPublisherNow'),
   publishQueueItemNow: (queueItemId) => invokeBackend('publishQueueItemNow', queueItemId),
+  cancelHostedPost: (queueItemId) => invokeBackend('cancelHostedPost', queueItemId),
+  refreshHostedPost: (queueItemId) => invokeBackend('refreshHostedPost', queueItemId),
   testConnection: () => invokeBackend('testConnection'),
   testAllConnections: () => invokeBackend('testAllConnections'),
   generateComment: (payload) => invokeBackend('generateComment', payload),
@@ -29,7 +42,8 @@ const schedulerApi = {
     fetchPages: () => invokeBackend('onboarding.fetchPages'),
     saveSelection: (payload) => invokeBackend('onboarding.saveSelection', payload),
     getConfig: () => invokeBackend('onboarding.getConfig'),
-    getDiagnostics: () => invokeBackend('onboarding.getDiagnostics')
+    getDiagnostics: () => invokeBackend('onboarding.getDiagnostics'),
+    setHostedPublishingEnabled: (enabled) => invokeBackend('onboarding.setHostedPublishingEnabled', enabled)
   },
   commentGenerator: {
     getFields: () => invokeBackend('commentGenerator.getFields'),
