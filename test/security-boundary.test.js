@@ -28,6 +28,9 @@ test('IPC validates argument shape before executing any backend or file operatio
     assert.throws(() => validateIpcArguments('backend:invoke', args), /Invalid|Unsupported/);
   }
   assert.throws(() => validateIpcArguments('media:archive', [['/tmp/a.jpg', 42], {}, {}]), /Invalid/);
+  assert.doesNotThrow(() => validateIpcArguments('media:finalize-archive-move', ['saved-item-id']));
+  assert.throws(() => validateIpcArguments('media:finalize-archive-move', [{ source: '/tmp/a.jpg' }]), /Invalid/);
+  assert.throws(() => validateIpcArguments('media:finalize-archive-move', ['saved-item-id', '/tmp/a.jpg']), /Invalid/);
   assert.throws(() => validateIpcArguments('archive:clear', [JSON.parse('{"__proto__":{"x":1}}')]), /Invalid/);
 });
 
@@ -80,13 +83,27 @@ function actualHandlers({ pickerResults, archivedPaths, storedSettings = {}, sav
       return pickerResults ? pickerResults.shift() : { canceled: false, filePaths: [__filename] };
     } },
     getArchiveInfo: async () => ({}),
+    finalizeArchiveMove: async (id) => { calls.push(['finalizeArchiveMove', id]); return { finalized: 1, warnings: [] }; },
     archiveSelectedFiles: async (paths) => { calls.push(['archive', paths]); return { paths: archivedPaths || paths, info: {} }; }
   };
   vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf('let mediaCommitChain ='), source.indexOf('function serializeArchiveOperation(')), context);
   vm.runInContext(source.slice(source.indexOf('function trustedIpc('), source.indexOf('async function ensureDirectory(')), context);
   vm.runInContext(source.slice(source.indexOf("ipcMain.handle('media:pick'"), source.indexOf('installDevLogMirrors();')), context);
-  return { handlers, calls, pickerOptions, event: { sender, senderFrame: mainFrame } };
+  return { handlers, calls, pickerOptions, context, event: { sender, senderFrame: mainFrame } };
 }
+
+test('archive finalization only accepts a saved item ID from the trusted main frame', async () => {
+  const { handlers, event, calls } = actualHandlers();
+  const finalize = handlers.get('media:finalize-archive-move');
+  await assert.rejects(finalize({ ...event, sender: {} }, 'saved-item'), /Untrusted/);
+  await assert.rejects(finalize(event, 'saved-item', '/tmp/arbitrary.jpg'), /Invalid/);
+  await assert.rejects(finalize(event, { path: '/tmp/arbitrary.jpg' }), /Invalid/);
+  assert.equal(calls.length, 0);
+  const result = await finalize(event, 'saved-item');
+  assert.equal(result.finalized, 1);
+  assert.deepEqual(calls, [['finalizeArchiveMove', 'saved-item']]);
+});
 
 test('media picker remembers the selected folder through cancellations and empty selections', async () => {
   const alternate = path.resolve(__dirname, '../package.json');

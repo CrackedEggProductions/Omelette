@@ -1527,6 +1527,17 @@ async function archiveDraftMediaForSubmit(archiveContext = {}, archiveOptions = 
   return state.draftMediaPaths;
 }
 
+async function finalizeArchiveForSavedItem(queueItemId) {
+  try {
+    const result = await window.schedulerApi.finalizeArchiveMove(queueItemId);
+    if (!result.warnings.length) return "";
+    console.warn("Post saved; Archive move incomplete", result.warnings);
+  } catch (error) {
+    console.warn("Post saved; Archive move incomplete", error);
+  }
+  return " Archive move incomplete; some originals may remain in their source folders. The post is already saved—do not submit it again.";
+}
+
 function setComposerBusy(busy) {
   state.composerSubmitting = busy;
   for (const control of elements.queueForm.querySelectorAll("input, textarea, select, button")) {
@@ -1674,13 +1685,14 @@ async function onQueueSubmit(event) {
       }));
     }
 
+    const archiveWarning = await finalizeArchiveForSavedItem(payload.id);
     resetQueueForm();
     closeComposerModal({ reset: false });
     render();
     const scheduledLabel = targetSlot
       ? ` for ${new Date(targetSlot.scheduledAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`
       : "";
-    setStatusMessage(existing ? "Queue item updated." : `Queue item added to ${activeCategory.name}${scheduledLabel}.`);
+    setStatusMessage((existing ? "Queue item updated." : `Queue item added to ${activeCategory.name}${scheduledLabel}.`) + archiveWarning);
   } catch (error) {
     console.error("Queue submit failed", error);
     setStatusMessage(error?.message || "Could not add the item to the queue.");
@@ -1821,10 +1833,11 @@ async function onPostEditorSubmit(event) {
     state.data = normalizeState(await window.schedulerApi.mutateScheduledContent({
       action: "update-item", id: item.id, updates, expectedRevision: revision
     }));
+    const archiveWarning = await finalizeArchiveForSavedItem(item.id);
     setEditorBusy(false);
     closePostEditor();
     render();
-    setStatusMessage("Post updated.");
+    setStatusMessage("Post updated." + archiveWarning);
   } catch (error) {
     setStatusMessage(error?.message || "Could not save the post. Your draft is still open.");
   } finally {

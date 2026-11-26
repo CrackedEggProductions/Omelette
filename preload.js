@@ -28,6 +28,7 @@ const schedulerApi = {
   importBackup: (path) => invokeBackend('importBackup', path),
   pickMedia: (options) => ipcRenderer.invoke('media:pick', options),
   archiveMedia: (filePaths, archiveOptions, archiveContext) => ipcRenderer.invoke('media:archive', filePaths, archiveOptions, archiveContext),
+  finalizeArchiveMove: (queueItemId) => ipcRenderer.invoke('media:finalize-archive-move', queueItemId),
   runPublisherNow: () => invokeBackend('runPublisherNow'),
   publishQueueItemNow: (queueItemId) => invokeBackend('publishQueueItemNow', queueItemId),
   cancelHostedPost: (queueItemId) => invokeBackend('cancelHostedPost', queueItemId),

@@ -74,6 +74,7 @@ function validateIpcArguments(channel, args) {
     schema = {
       'media:pick': [optional(object)],
       'media:archive': [list, optional(object), optional(object)],
+      'media:finalize-archive-move': [string],
       'archive:select-directory': [optional(string)],
       'archive:get-info': [optional(object)], 'archive:clear': [optional(object)]
     }[channel];

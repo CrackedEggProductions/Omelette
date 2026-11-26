@@ -90,7 +90,7 @@ test('editor archives replacement files before a narrow mutation and keeps draft
   const original = { id: 'post', pageId: 'page', text: 'Before', mediaPaths: ['old.png'] };
   const state = { data: { queueItems: [original], stateRevision: 7 }, editingPostId: 'post', editorMediaPaths: ['new.png'] };
   const calls = [];
-  const context = loadFunctions(['setEditorBusy', 'onPostEditorSubmit'], {
+  const context = loadFunctions(['setEditorBusy', 'onPostEditorSubmit', 'finalizeArchiveForSavedItem'], {
     state, elements: {
       postEditorForm: { querySelectorAll: () => [] }, postEditorType: { value: 'image' },
       postEditorText: { value: 'After' }, postEditorFirstComment: { value: '' }, postEditorPosition: { value: 'keep' }
@@ -103,7 +103,7 @@ test('editor archives replacement files before a narrow mutation and keeps draft
     buildDraftArchiveContext: () => ({}), refreshPostEditorDelivery() {}, setStatusMessage() {},
     normalizeState: value => value, closePostEditor() { throw new Error('Must retain failed draft'); }, render() {},
     queuedItemsSorted: () => [original], persist: async () => {},
-    window: { schedulerApi: { mutateScheduledContent: async request => {
+    window: { schedulerApi: { finalizeArchiveMove: async () => { calls.push('finalize'); }, mutateScheduledContent: async request => {
       calls.push('mutate'); assert.equal(request.expectedRevision, 7);
       assert.equal(request.updates.mediaPaths[0], 'archive/new.png');
       throw new Error('Cancellation uncertain');
@@ -238,20 +238,22 @@ function queueComposerFixture(overrides = {}) {
   };
   const requests = [];
   const archiveRequests = [];
+  const finalizeRequests = [];
+  const statusMessages = [];
   let resetCount = 0;
   const elements = {
     queueText: { value: 'Draft caption' }, queueType: { value: 'image' },
     queueFirstComment: { value: 'Draft first comment' }, queuePosition: { value: 'bottom' },
     queueSubmitButton: { disabled: false }, queueForm: { querySelectorAll: () => [] }
   };
-  const context = loadFunctions(['setComposerBusy', 'onQueueSubmit', 'archiveDraftMediaForSubmit', 'archiveMediaForSubmit'], {
+  const context = loadFunctions(['setComposerBusy', 'onQueueSubmit', 'archiveDraftMediaForSubmit', 'archiveMediaForSubmit', 'finalizeArchiveForSavedItem'], {
     state, elements, isDirectComposerMode: () => false,
     normalizeQueueItemMedia: media.normalizeQueueItemMedia,
     normalizeMediaPathList: media.normalizeMediaPathList,
     normalizeState: value => value, nextQueueOrder: () => 1,
     getArchiveSettings: () => ({ enabled: true, mode: 'move' }),
     buildDraftArchiveContext: () => ({ pageName: 'Fictional Page' }),
-    console: { error() {} }, setStatusMessage() {}, render() {},
+    console: { error() {}, warn() {} }, setStatusMessage: message => statusMessages.push(message), render() {},
     resetQueueForm() { resetCount++; }, closeComposerModal() {},
     persist() { throw new Error('Stale snapshot save must not be used'); },
     insertQueueItem() { throw new Error('Do not mutate local queue before durable save'); },
@@ -260,11 +262,12 @@ function queueComposerFixture(overrides = {}) {
         archiveRequests.push({ paths, options });
         return { paths: ['archive/image.png'] };
       },
-      mutateScheduledContent: async request => { requests.push(request); return state.data; }
+      mutateScheduledContent: async request => { requests.push(request); return state.data; },
+      finalizeArchiveMove: async id => { finalizeRequests.push(id); return { warnings: [], finalized: 1 }; }
     } },
     ...overrides
   });
-  return { state, elements, context, requests, archiveRequests, resets: () => resetCount };
+  return { state, elements, context, requests, archiveRequests, finalizeRequests, statusMessages, resets: () => resetCount };
 }
 
 test('new queue submission saves only its item and keeps fresh background delivery state', async () => {
@@ -288,6 +291,7 @@ test('new queue submission saves only its item and keeps fresh background delive
   assert.equal(fixture.state.data, freshState);
   assert.equal(fixture.state.data.queueItems[0].status, 'published');
   assert.equal(fixture.archiveRequests[0].options.preserveSource, true);
+  assert.deepEqual(fixture.finalizeRequests, [request.id]);
   assert.equal(fixture.resets(), 1);
 });
 
@@ -307,11 +311,13 @@ test('failed queue save keeps draft, staged media and stable identity for one sa
   assert.equal(fixture.state.draftMediaPath, 'archive/image.png');
   assert.equal(fixture.state.composerSubmitting, false);
   assert.equal(fixture.requests.length, 1, 'failure must not trigger an automatic retry');
+  assert.deepEqual(fixture.finalizeRequests, [], 'uncertain saves must not remove source files');
   await fixture.context.onQueueSubmit({ preventDefault() {} });
   assert.equal(fixture.requests.length, 2);
   assert.equal(fixture.requests[0].id, fixture.requests[1].id);
   assert.equal(fixture.requests[0].updates.mediaPath, fixture.requests[1].updates.mediaPath);
   assert.ok(fixture.archiveRequests.every(request => request.options.preserveSource === true));
+  assert.deepEqual(fixture.finalizeRequests, [fixture.requests[1].id]);
 });
 
 test('overlapping queue clicks issue only one create request', async () => {
@@ -339,6 +345,7 @@ test('queue edits retain narrow revision-guarded mutation and source-preserving 
   assert.equal(fixture.requests[0].id, 'existing');
   assert.equal(fixture.requests[0].expectedRevision, 7);
   assert.equal(fixture.archiveRequests[0].options.preserveSource, true);
+  assert.deepEqual(fixture.finalizeRequests, ['existing']);
 });
 
 test('removed selected slot or edited item cannot silently become a new unscheduled item', async () => {
@@ -359,4 +366,101 @@ test('ordinary archive callers retain their existing mode unless source preserva
   await fixture.context.archiveMediaForSubmit(['original.png']);
   assert.equal(fixture.archiveRequests[0].options.mode, 'move');
   assert.equal(fixture.archiveRequests[0].options.preserveSource, false);
+});
+
+test('multiple staged images are saved before their source move is finalized', async () => {
+  const fixture = queueComposerFixture();
+  let saved;
+  const pendingSave = new Promise(resolve => { saved = resolve; });
+  fixture.state.draftMediaPaths = ['first.png', 'second.png'];
+  fixture.context.window.schedulerApi.archiveMedia = async (paths, options) => {
+    assert.deepEqual(Array.from(paths), ['first.png', 'second.png']);
+    assert.equal(options.preserveSource, true);
+    return { paths: ['archive/first.png', 'archive/second.png'] };
+  };
+  fixture.context.window.schedulerApi.mutateScheduledContent = async request => {
+    fixture.requests.push(request);
+    await pendingSave;
+    return fixture.state.data;
+  };
+  const submission = fixture.context.onQueueSubmit({ preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fixture.requests.length, 1);
+  assert.deepEqual(Array.from(fixture.requests[0].updates.mediaPaths), ['archive/first.png', 'archive/second.png']);
+  assert.deepEqual(fixture.finalizeRequests, []);
+  assert.equal(fixture.resets(), 0);
+  saved();
+  await submission;
+  assert.deepEqual(fixture.finalizeRequests, [fixture.requests[0].id]);
+  assert.equal(fixture.resets(), 1);
+});
+
+test('post-save archive failures warn without resubmitting or retaining a duplicate draft', async () => {
+  for (const failure of ['warning', 'throw']) {
+    const fixture = queueComposerFixture();
+    let finalizations = 0;
+    fixture.context.window.schedulerApi.finalizeArchiveMove = async id => {
+      finalizations++;
+      assert.equal(id, fixture.requests[0].id);
+      if (failure === 'throw') throw new Error('File operation response lost');
+      return { finalized: 0, warnings: ['Source has changed since staging'] };
+    };
+    await fixture.context.onQueueSubmit({ preventDefault() {} });
+    assert.equal(fixture.requests.length, 1);
+    assert.equal(finalizations, 1);
+    assert.equal(fixture.resets(), 1);
+    assert.equal(fixture.state.composerSubmitting, false);
+    assert.match(fixture.statusMessages.at(-1), /^Queue item added to Test category/);
+    assert.match(fixture.statusMessages.at(-1), /Archive move incomplete/);
+    assert.match(fixture.statusMessages.at(-1), /already saved—do not submit it again/);
+  }
+});
+
+test('an archive no-op after a successful save does not incorrectly report a failed move', async () => {
+  const fixture = queueComposerFixture();
+  fixture.context.window.schedulerApi.finalizeArchiveMove = async () => ({ finalized: 0, warnings: [] });
+  await fixture.context.onQueueSubmit({ preventDefault() {} });
+  assert.equal(fixture.resets(), 1);
+  assert.doesNotMatch(fixture.statusMessages.at(-1), /incomplete/);
+});
+
+test('post editor finalizes all staged media only after saving and separates archive warnings', async () => {
+  for (const outcome of ['complete', 'warning', 'throw']) {
+    const original = { id: 'post', pageId: 'page', text: 'Before' };
+    const state = { data: { queueItems: [original], stateRevision: 7 }, editingPostId: 'post', editorMediaPaths: ['one.png', 'two.png'] };
+    const calls = [];
+    const messages = [];
+    const context = loadFunctions(['setEditorBusy', 'onPostEditorSubmit', 'finalizeArchiveForSavedItem'], {
+      state, elements: {
+        postEditorForm: { querySelectorAll: () => [] }, postEditorType: { value: 'image' },
+        postEditorText: { value: 'After' }, postEditorFirstComment: { value: '' }, postEditorPosition: { value: 'keep' }
+      },
+      console: { warn() {} }, normalizeQueueItemMedia: media.normalizeQueueItemMedia,
+      archiveMediaForSubmit: async (paths, _context, options) => {
+        calls.push('stage'); assert.deepEqual(Array.from(paths), ['one.png', 'two.png']);
+        assert.equal(options.preserveSource, true); return ['archive/one.png', 'archive/two.png'];
+      },
+      buildDraftArchiveContext: () => ({}), refreshPostEditorDelivery() {},
+      setStatusMessage: message => messages.push(message), normalizeState: value => value,
+      closePostEditor: () => calls.push('close'), render() {}, queuedItemsSorted: () => [original],
+      window: { schedulerApi: {
+        mutateScheduledContent: async request => {
+          calls.push('save'); assert.equal(request.id, 'post');
+          assert.deepEqual(Array.from(request.updates.mediaPaths), ['archive/one.png', 'archive/two.png']);
+          return { ...state.data, stateRevision: 8 };
+        },
+        finalizeArchiveMove: async id => {
+          calls.push('finalize'); assert.equal(id, 'post'); assert.equal(state.data.stateRevision, 8);
+          if (outcome === 'throw') throw new Error('Archive unavailable');
+          return { finalized: outcome === 'complete' ? 2 : 1, warnings: outcome === 'complete' ? [] : ['Second source changed'] };
+        }
+      } }
+    });
+    await context.onPostEditorSubmit({ preventDefault() {} });
+    assert.deepEqual(calls, ['stage', 'save', 'finalize', 'close']);
+    assert.equal(state.editorSubmitting, false);
+    assert.match(messages.at(-1), /^Post updated\./);
+    if (outcome === 'complete') assert.equal(messages.at(-1), 'Post updated.');
+    else assert.match(messages.at(-1), /already saved—do not submit it again/);
+  }
 });

@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, Tray, shell } = require('elec
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { configureElectronUserData } = require('./shared/data-paths');
 const { configureLinuxAutostart } = require('./shared/linux-autostart');
 const { buildArchiveRuntimeSettings } = require('./shared/archive-settings');
@@ -645,6 +646,15 @@ async function normalizePersistedArchiveOptions(operationName = 'archive operati
 
 let archiveOperationChain = Promise.resolve();
 const activeArchivePaths = new Set();
+// Never reconstruct source-removal authority from a manifest after restart.
+const pendingArchiveMoves = new Map();
+let mediaCommitChain = Promise.resolve();
+
+function serializeMediaCommit(task) {
+  const operation = mediaCommitChain.then(task, task);
+  mediaCommitChain = operation.catch(() => {});
+  return operation;
+}
 
 function serializeArchiveOperation(task) {
   const operation = archiveOperationChain.then(task, task);
@@ -734,6 +744,106 @@ function archiveSelectedFiles(filePaths, archiveOptions = {}, archiveContext = {
   return serializeArchiveOperation(() => importArchiveFiles(filePaths, archiveOptions, archiveContext));
 }
 
+async function archiveFileIdentity(filePath) {
+  const named = await fs.promises.lstat(filePath);
+  if (!named.isFile() || named.nlink !== 1 || await fs.promises.realpath(filePath) !== path.resolve(filePath)) {
+    throw new Error('Archive move requires an ordinary, single-link file without symbolic links.');
+  }
+  const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const before = await handle.stat();
+    if (before.dev !== named.dev || before.ino !== named.ino) throw new Error('Archive file identity changed.');
+    const hash = crypto.createHash('sha256');
+    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+    const after = await handle.stat();
+    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs
+        || after.nlink !== 1) throw new Error('Archive file changed while being checked.');
+    return { dev: after.dev, ino: after.ino, size: after.size, mtimeMs: after.mtimeMs, hash: hash.digest('hex') };
+  } finally { await handle.close(); }
+}
+
+function sameArchiveFile(left, right) {
+  return ['dev', 'ino', 'size', 'mtimeMs', 'hash'].every((key) => left[key] === right[key]);
+}
+
+function finalizeArchiveMove(queueItemId) {
+  // Order: media admission -> publisher -> Archive. Backend calls do not acquire
+  // the media lock themselves; Archive imports never acquire the publisher lock.
+  // Keep renderer media validation inside the same lock as its eventual save.
+  return serializeMediaCommit(() => {
+    const service = getBackendService();
+    return service._runPublisherTask(async () => {
+      await service.ensureReady();
+      return finalizeArchiveMoveUnlocked(queueItemId);
+    });
+  });
+}
+
+function finalizeArchiveMoveUnlocked(queueItemId) {
+  return serializeArchiveOperation(async () => {
+    stateStore.assertStorageHealthy();
+    const saved = await stateStore.loadRendererState();
+    const item = saved.queueItems?.find((candidate) => candidate.id === queueItemId);
+    if (!item) throw new Error('Archive move requires a successfully saved queue item.');
+    const normalized = normalizeArchiveOptions(saved.settings?.archive || {}, 'archive move completion');
+    const result = { finalized: 0, warnings: [] };
+    if (!normalized.enabled || normalized.mode !== 'move') return result;
+    const manifest = await readArchiveManifest(normalized.directory);
+    const paths = new Set(mediaReferences({ queueItems: [item] }).map((value) => path.resolve(value)));
+    const referencedSources = new Set(mediaReferences(saved).map((value) => path.resolve(value)));
+    for (const destination of paths) {
+      const receipt = pendingArchiveMoves.get(destination);
+      const entry = manifest.files.find((candidate) => candidate.path === destination && candidate.pendingMove);
+      if (!receipt && !entry) continue;
+      let recoveryPath;
+      let captured = false;
+      try {
+        if (!receipt || !entry || receipt.directory !== normalized.directory
+            || entry.originalPath !== receipt.source || path.dirname(destination) !== path.resolve(normalized.directory)) {
+          throw new Error('No matching staged move receipt; original retained.');
+        }
+        if (referencedSources.has(receipt.source)) throw new Error('Original is still referenced by a saved post.');
+        if (!sameArchiveFile(await archiveFileIdentity(receipt.source), receipt.sourceIdentity)
+            || !sameArchiveFile(await archiveFileIdentity(destination), receipt.destinationIdentity)) {
+          throw new Error('Source or archived copy changed; original retained.');
+        }
+        const recoveryRoot = path.join(normalized.directory, '.omelette-moved-originals');
+        await fs.promises.mkdir(recoveryRoot, { recursive: true, mode: 0o700 });
+        if (!(await fs.promises.lstat(recoveryRoot)).isDirectory()
+            || await fs.promises.realpath(recoveryRoot) !== path.resolve(recoveryRoot)) {
+          throw new Error('Archive recovery folder is not an ordinary directory.');
+        }
+        const recoveryDirectory = await fs.promises.mkdtemp(path.join(recoveryRoot, 'move-'));
+        recoveryPath = path.join(recoveryDirectory, path.basename(receipt.source));
+        // Retain provenance before the atomic move. Never overwrite the queued copy,
+        // unlink an unchecked pathname, or fall back to copy-and-delete across disks.
+        entry.moveRecoveryPath = recoveryPath;
+        await writeArchiveManifest(normalized.directory, manifest);
+        stateStore.assertStorageHealthy();
+        pendingArchiveMoves.delete(destination);
+        await fs.promises.rename(receipt.source, recoveryPath);
+        captured = true;
+        if (!sameArchiveFile(await archiveFileIdentity(recoveryPath), receipt.sourceIdentity)
+            || !sameArchiveFile(await archiveFileIdentity(destination), receipt.destinationIdentity)) {
+          throw new Error('File changed during Archive move; recoverable original retained.');
+        }
+        entry.pendingMove = false;
+        entry.moveCompletedAt = new Date().toISOString();
+        await writeArchiveManifest(normalized.directory, manifest);
+        result.finalized += 1;
+      } catch (error) {
+        if (captured) {
+          // Exclusive link restores the visible source without overwriting a new file.
+          // Keep the recovery copy even if restoration cannot complete.
+          try { await fs.promises.link(recoveryPath, receipt.source); } catch { /* Recovery path is retained below. */ }
+        }
+        result.warnings.push(`${path.basename(destination)}: ${error.message}${captured ? ` Recovery copy: ${recoveryPath}` : ''}`);
+      }
+    }
+    return result;
+  });
+}
+
 async function importArchiveFiles(filePaths, archiveOptions = {}, archiveContext = {}) {
   const supportedPaths = filePaths.filter(Boolean).map((source) => path.resolve(source));
   // Validate the entire selection before cleanup or moving any source.
@@ -755,6 +865,7 @@ async function importArchiveFiles(filePaths, archiveOptions = {}, archiveContext
   const processedPaths = [];
   const manifest = await readArchiveManifest(directory);
   const movedFiles = [];
+  const stagedMoves = [];
   try {
     for (const [index, sourcePath] of supportedPaths.entries()) {
       const absoluteSource = path.resolve(sourcePath);
@@ -768,13 +879,24 @@ async function importArchiveFiles(filePaths, archiveOptions = {}, archiveContext
         pathApi: path,
         totalCount: hasScheduledArchiveContext(archiveContext) ? supportedPaths.length : 0
       }));
-      manifest.files.push({ path: destinationPath, originalPath: absoluteSource, importedAt: new Date().toISOString() });
+      const pendingMove = archiveOptions.preserveSource === true && normalized.mode === 'move';
+      const sourceIdentity = pendingMove ? await archiveFileIdentity(absoluteSource) : null;
+      manifest.files.push({ path: destinationPath, originalPath: absoluteSource, importedAt: new Date().toISOString(),
+        ...(pendingMove ? { pendingMove: true } : {}) });
       await writeArchiveManifest(directory, manifest);
       if (mode === 'move') {
         await moveFileSafe(absoluteSource, destinationPath);
         movedFiles.push({ source: absoluteSource, destination: destinationPath });
       } else {
-        await fs.promises.copyFile(absoluteSource, destinationPath);
+        await fs.promises.copyFile(absoluteSource, destinationPath, fs.constants.COPYFILE_EXCL);
+      }
+      if (pendingMove) {
+        const destinationIdentity = await archiveFileIdentity(destinationPath);
+        if (!sameArchiveFile(await archiveFileIdentity(absoluteSource), sourceIdentity)
+            || destinationIdentity.hash !== sourceIdentity.hash) throw new Error('Media changed during Archive staging.');
+        const handle = await fs.promises.open(destinationPath, 'r');
+        try { await handle.sync(); } finally { await handle.close(); }
+        stagedMoves.push([destinationPath, { source: absoluteSource, directory, sourceIdentity, destinationIdentity }]);
       }
       processedPaths.push(destinationPath);
       activeArchivePaths.add(destinationPath);
@@ -789,6 +911,7 @@ async function importArchiveFiles(filePaths, archiveOptions = {}, archiveContext
   }
 
   const info = await getArchiveInfo(normalized);
+  for (const [destination, receipt] of stagedMoves) pendingArchiveMoves.set(destination, receipt);
   return {
     directory,
     paths: processedPaths,
@@ -940,6 +1063,9 @@ ipcMain.handle('media:archive', trustedIpc('media:archive', async (_event, fileP
   };
 }));
 
+ipcMain.handle('media:finalize-archive-move', trustedIpc('media:finalize-archive-move',
+  async (_event, queueItemId) => finalizeArchiveMove(queueItemId)));
+
 ipcMain.handle('archive:select-directory', trustedIpc('archive:select-directory', async (event, currentDirectory = '') => {
   try {
     const parentWindow = BrowserWindow.fromWebContents(event.sender) || undefined;
@@ -964,18 +1090,22 @@ ipcMain.handle('archive:select-directory', trustedIpc('archive:select-directory'
 ipcMain.handle('archive:get-info', trustedIpc('archive:get-info', async (_event, archiveOptions = {}) => getArchiveInfo(archiveOptions)));
 ipcMain.handle('archive:clear', trustedIpc('archive:clear', async (_event, archiveOptions = {}) => clearArchive(archiveOptions)));
 ipcMain.handle('backend:invoke', trustedIpc('backend:invoke', async (_event, methodName, args = []) => {
-  const persisted = await stateStore.loadRendererState();
-  if (methodName === 'saveState') {
-    await assetAccess.assertMedia(mediaReferences(args[0]), persisted);
-    await assetAccess.assertDirectory(args[0]?.settings?.archive?.customDirectory || args[0]?.settings?.archive?.directory, persisted, getBasicArchiveDirectory());
-  }
-  if (['publishDirectPost', 'mutateScheduledContent'].includes(methodName)) {
-    await assetAccess.assertMedia(mediaReferences({ queueItems: [args[0]?.updates || args[0]] }), persisted);
-  }
-  if (methodName === 'importBackup') assetAccess.assertBackup(args[0]);
-  const result = await invokeBackendMethod(getBackendService(), methodName, args);
-  if (methodName === 'exportBackup' && result?.path) assetAccess.grantBackup(result.path);
-  return result;
+  const invoke = async () => {
+    const persisted = await stateStore.loadRendererState();
+    if (methodName === 'saveState') {
+      await assetAccess.assertMedia(mediaReferences(args[0]), persisted);
+      await assetAccess.assertDirectory(args[0]?.settings?.archive?.customDirectory || args[0]?.settings?.archive?.directory, persisted, getBasicArchiveDirectory());
+    }
+    if (['publishDirectPost', 'mutateScheduledContent'].includes(methodName)) {
+      await assetAccess.assertMedia(mediaReferences({ queueItems: [args[0]?.updates || args[0]] }), persisted);
+    }
+    if (methodName === 'importBackup') assetAccess.assertBackup(args[0]);
+    const result = await invokeBackendMethod(getBackendService(), methodName, args);
+    if (methodName === 'exportBackup' && result?.path) assetAccess.grantBackup(result.path);
+    return result;
+  };
+  return ['saveState', 'mutateScheduledContent', 'publishDirectPost', 'importBackup'].includes(methodName)
+    ? serializeMediaCommit(invoke) : invoke();
 }));
 installDevLogMirrors();
 process.on('uncaughtException', (error) => {
