@@ -96,7 +96,10 @@ test('editor archives replacement files before a narrow mutation and keeps draft
       postEditorText: { value: 'After' }, postEditorFirstComment: { value: '' }, postEditorPosition: { value: 'keep' }
     },
     normalizeQueueItemMedia: media.normalizeQueueItemMedia,
-    archiveMediaForSubmit: async paths => { calls.push('archive'); assert.equal(paths[0], 'new.png'); return ['archive/new.png']; },
+    archiveMediaForSubmit: async (paths, context, options) => {
+      calls.push('archive'); assert.equal(paths[0], 'new.png');
+      assert.equal(options.preserveSource, true); return ['archive/new.png'];
+    },
     buildDraftArchiveContext: () => ({}), refreshPostEditorDelivery() {}, setStatusMessage() {},
     normalizeState: value => value, closePostEditor() { throw new Error('Must retain failed draft'); }, render() {},
     queuedItemsSorted: () => [original], persist: async () => {},
@@ -219,4 +222,141 @@ test('hidden renderer defers notification refresh until visible', () => {
   document.hidden = false;
   listeners.get('visibilitychange')();
   assert.equal(timers, 1);
+});
+
+function queueComposerFixture(overrides = {}) {
+  const state = {
+    activeCategoryId: 'category', composerSlotId: 'slot', editingQueueItemId: '',
+    composerSubmissionId: '', composerSubmitting: false,
+    draftMediaPaths: ['original.png'], draftMediaPath: 'original.png',
+    data: {
+      stateRevision: 7,
+      categories: [{ id: 'category', pageId: 'page', name: 'Test category' }],
+      scheduleSlots: [{ id: 'slot', pageId: 'page', categoryId: 'category', scheduledAt: '2027-01-01T02:00:00Z', assignedQueueItemId: '' }],
+      queueItems: []
+    }
+  };
+  const requests = [];
+  const archiveRequests = [];
+  let resetCount = 0;
+  const elements = {
+    queueText: { value: 'Draft caption' }, queueType: { value: 'image' },
+    queueFirstComment: { value: 'Draft first comment' }, queuePosition: { value: 'bottom' },
+    queueSubmitButton: { disabled: false }, queueForm: { querySelectorAll: () => [] }
+  };
+  const context = loadFunctions(['setComposerBusy', 'onQueueSubmit', 'archiveDraftMediaForSubmit', 'archiveMediaForSubmit'], {
+    state, elements, isDirectComposerMode: () => false,
+    normalizeQueueItemMedia: media.normalizeQueueItemMedia,
+    normalizeMediaPathList: media.normalizeMediaPathList,
+    normalizeState: value => value, nextQueueOrder: () => 1,
+    getArchiveSettings: () => ({ enabled: true, mode: 'move' }),
+    buildDraftArchiveContext: () => ({ pageName: 'Fictional Page' }),
+    console: { error() {} }, setStatusMessage() {}, render() {},
+    resetQueueForm() { resetCount++; }, closeComposerModal() {},
+    persist() { throw new Error('Stale snapshot save must not be used'); },
+    insertQueueItem() { throw new Error('Do not mutate local queue before durable save'); },
+    window: { schedulerApi: {
+      archiveMedia: async (paths, options) => {
+        archiveRequests.push({ paths, options });
+        return { paths: ['archive/image.png'] };
+      },
+      mutateScheduledContent: async request => { requests.push(request); return state.data; }
+    } },
+    ...overrides
+  });
+  return { state, elements, context, requests, archiveRequests, resets: () => resetCount };
+}
+
+test('new queue submission saves only its item and keeps fresh background delivery state', async () => {
+  const fixture = queueComposerFixture();
+  const oldState = fixture.state.data;
+  const freshState = { ...oldState, stateRevision: 8, queueItems: [{ id: 'other', status: 'published' }] };
+  fixture.context.window.schedulerApi.mutateScheduledContent = async request => {
+    fixture.requests.push(request);
+    return freshState;
+  };
+  await fixture.context.onQueueSubmit({ preventDefault() {} });
+  assert.equal(fixture.requests.length, 1);
+  const request = fixture.requests[0];
+  assert.equal(request.action, 'create-item');
+  assert.equal(request.id, fixture.state.composerSubmissionId);
+  assert.equal(request.updates.assignedSlotId, 'slot');
+  assert.equal(request.position, 'bottom');
+  assert.equal(Object.hasOwn(request, 'expectedRevision'), false);
+  assert.equal(oldState.queueItems.length, 0);
+  assert.equal(oldState.scheduleSlots[0].assignedQueueItemId, '');
+  assert.equal(fixture.state.data, freshState);
+  assert.equal(fixture.state.data.queueItems[0].status, 'published');
+  assert.equal(fixture.archiveRequests[0].options.preserveSource, true);
+  assert.equal(fixture.resets(), 1);
+});
+
+test('failed queue save keeps draft, staged media and stable identity for one safe retry', async () => {
+  const fixture = queueComposerFixture();
+  const oldState = fixture.state.data;
+  fixture.context.window.schedulerApi.mutateScheduledContent = async request => {
+    fixture.requests.push(request);
+    if (fixture.requests.length === 1) throw new Error('Response lost after saving');
+    return oldState;
+  };
+  await fixture.context.onQueueSubmit({ preventDefault() {} });
+  assert.equal(fixture.state.data, oldState);
+  assert.equal(fixture.resets(), 0);
+  assert.equal(fixture.elements.queueText.value, 'Draft caption');
+  assert.equal(fixture.elements.queueFirstComment.value, 'Draft first comment');
+  assert.equal(fixture.state.draftMediaPath, 'archive/image.png');
+  assert.equal(fixture.state.composerSubmitting, false);
+  assert.equal(fixture.requests.length, 1, 'failure must not trigger an automatic retry');
+  await fixture.context.onQueueSubmit({ preventDefault() {} });
+  assert.equal(fixture.requests.length, 2);
+  assert.equal(fixture.requests[0].id, fixture.requests[1].id);
+  assert.equal(fixture.requests[0].updates.mediaPath, fixture.requests[1].updates.mediaPath);
+  assert.ok(fixture.archiveRequests.every(request => request.options.preserveSource === true));
+});
+
+test('overlapping queue clicks issue only one create request', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const fixture = queueComposerFixture();
+  fixture.context.window.schedulerApi.archiveMedia = async () => {
+    await gate;
+    return { paths: ['archive/image.png'] };
+  };
+  const first = fixture.context.onQueueSubmit({ preventDefault() {} });
+  const second = fixture.context.onQueueSubmit({ preventDefault() {} });
+  release();
+  await Promise.all([first, second]);
+  assert.equal(fixture.requests.length, 1);
+  assert.equal(fixture.resets(), 1);
+});
+
+test('queue edits retain narrow revision-guarded mutation and source-preserving staging', async () => {
+  const fixture = queueComposerFixture();
+  fixture.state.editingQueueItemId = 'existing';
+  fixture.state.data.queueItems.push({ id: 'existing', status: 'queued', text: 'Old caption', order: 4 });
+  await fixture.context.onQueueSubmit({ preventDefault() {} });
+  assert.equal(fixture.requests[0].action, 'update-item');
+  assert.equal(fixture.requests[0].id, 'existing');
+  assert.equal(fixture.requests[0].expectedRevision, 7);
+  assert.equal(fixture.archiveRequests[0].options.preserveSource, true);
+});
+
+test('removed selected slot or edited item cannot silently become a new unscheduled item', async () => {
+  for (const missing of ['slot', 'item']) {
+    const fixture = queueComposerFixture();
+    if (missing === 'slot') fixture.state.data.scheduleSlots = [];
+    else fixture.state.editingQueueItemId = 'missing';
+    await fixture.context.onQueueSubmit({ preventDefault() {} });
+    assert.equal(fixture.requests.length, 0);
+    assert.equal(fixture.archiveRequests.length, 0);
+    assert.equal(fixture.resets(), 0);
+    assert.equal(fixture.state.draftMediaPath, 'original.png');
+  }
+});
+
+test('ordinary archive callers retain their existing mode unless source preservation is requested', async () => {
+  const fixture = queueComposerFixture();
+  await fixture.context.archiveMediaForSubmit(['original.png']);
+  assert.equal(fixture.archiveRequests[0].options.mode, 'move');
+  assert.equal(fixture.archiveRequests[0].options.preserveSource, false);
 });

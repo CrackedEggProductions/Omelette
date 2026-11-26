@@ -748,7 +748,9 @@ async function importArchiveFiles(filePaths, archiveOptions = {}, archiveContext
   if (!normalized.enabled) {
     throw new Error('Archive mode must be enabled before media can be archived.');
   }
-  const { directory, mode } = normalized;
+  const { directory } = normalized;
+  // Queue submission may still fail after archiving. Keep its source available.
+  const mode = archiveOptions.preserveSource === true ? 'copy' : normalized.mode;
   await ensureDirectory(directory);
   const processedPaths = [];
   const manifest = await readArchiveManifest(directory);

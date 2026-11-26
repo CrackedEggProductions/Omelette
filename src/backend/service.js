@@ -1053,6 +1053,8 @@ class BackendService {
       if (!existing) {
         return item;
       }
+      // Creation replay identity is backend-owned, even when the renderer omits it.
+      item.queueSubmissionFingerprint = existing.queueSubmissionFingerprint;
       if (hasRemoteOwnership(existing)) {
         return {
           ...item,
@@ -1769,10 +1771,86 @@ class BackendService {
     });
   }
 
+  async _createQueueItemUnlocked(payload) {
+    const { id, updates, position = 'bottom' } = payload;
+    if (typeof id !== 'string' || !id.trim() || !updates || typeof updates !== 'object' ||
+        updates.id !== id || !['top', 'bottom'].includes(position)) {
+      throw new Error('Invalid queue item submission.');
+    }
+    for (const field of ['pageId', 'categoryId', 'text', 'firstComment', 'assignedSlotId', 'assignedScheduledAt']) {
+      if (updates[field] !== undefined && typeof updates[field] !== 'string') throw new Error('Invalid queue item content.');
+    }
+    if (!['text', 'image', 'video'].includes(updates.type || 'text')) throw new Error('Invalid queue item type.');
+    const content = {
+      pageId: updates.pageId || '', categoryId: updates.categoryId || '', type: updates.type || 'text',
+      text: updates.text || '', firstComment: updates.firstComment || '',
+      mediaPaths: getSourceMediaPaths(updates), finalMediaPaths: getFinalMediaPaths(updates),
+      assignedSlotId: updates.assignedSlotId || '', assignedScheduledAt: updates.assignedScheduledAt || ''
+    };
+    // Bind the original request, not mutable delivery status, ordering or timestamps.
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify({ ...content, position })).digest('hex');
+    const existing = this.rendererState.queueItems.find((item) => item.id === id);
+    if (existing) {
+      if (existing.queueSubmissionFingerprint !== fingerprint) throw new Error('This submission ID already belongs to different content.');
+      return structuredClone(this.rendererState);
+    }
+    const tombstones = this.rendererState.contentTombstones || {};
+    if ((tombstones.queueItems || []).includes(id)) throw new Error('This submission was removed and cannot be recreated.');
+    const page = this.rendererState.settings.pages.find((entry) => entry.id === content.pageId);
+    const category = this.rendererState.categories.find((entry) => entry.id === content.categoryId);
+    if (!page || page.isEnabled === false || !category || category.pageId !== page.id ||
+        (tombstones.categories || []).includes(category.id)) {
+      throw new Error('The selected Page or category is no longer available.');
+    }
+    if (!content.text.trim() && !content.mediaPaths.length && !content.finalMediaPaths.length) throw new Error('Add text or media before saving.');
+    let slot = null;
+    if (content.assignedSlotId) {
+      slot = this.rendererState.scheduleSlots.find((entry) => entry.id === content.assignedSlotId);
+      if (!slot || (tombstones.scheduleSlots || []).includes(slot.id) || slot.pageId !== page.id || slot.categoryId !== category.id ||
+          !Number.isFinite(Date.parse(content.assignedScheduledAt)) ||
+          Date.parse(slot.scheduledAt) !== Date.parse(content.assignedScheduledAt) || Date.parse(slot.scheduledAt) <= Date.now()) {
+        throw new Error('The selected schedule slot changed or is no longer available.');
+      }
+      if (slot.assignedQueueItemId || this.rendererState.queueItems.some((item) => item.assignedSlotId === slot.id) ||
+          !['scheduled', 'no-content'].includes(slot.status) || hasLiveReceipt(slot) || slot.recoveryRequired ||
+          slot.publishReconciliationRequired || slot.cancellationUncertain || slot.facebookScheduledObjectId ||
+          slot.facebookScheduledPostId || slot.postJobId) {
+        throw new Error('The selected schedule slot is occupied or requires reconciliation.');
+      }
+    } else if (content.assignedScheduledAt) {
+      throw new Error('A scheduled time requires a selected schedule slot.');
+    }
+    const state = structuredClone(this.rendererState);
+    const item = normalizeQueueItem({ ...content, id, queueSubmissionFingerprint: fingerprint });
+    const queued = state.queueItems.filter((entry) => entry.status === 'queued')
+      .sort((a, b) => (a.order - b.order) || (Date.parse(a.createdAt) - Date.parse(b.createdAt)));
+    if (position === 'top') queued.forEach((entry, index) => { entry.order = index + 2; });
+    item.order = position === 'top' ? 1 : queued.length + 1;
+    if (slot) {
+      const target = state.scheduleSlots.find((entry) => entry.id === slot.id);
+      target.assignedQueueItemId = id;
+      target.status = 'scheduled';
+      target.errorMessage = '';
+      item.scheduleLog = [{ action: 'assigned', slotId: slot.id, scheduledAt: slot.scheduledAt, recordedAt: item.createdAt }];
+    }
+    const config = await this.onboarding.getConfig();
+    if (config.hostedPublishingEnabled === true && item.type !== 'video') {
+      item.postJobId = `post-${crypto.randomUUID()}`;
+      item.scheduleRevision = 1;
+      item.hostedPostStatus = slot ? 'pending-upload' : 'local-draft';
+      item.hostedPostUpdatedAt = item.createdAt;
+    }
+    state.queueItems.push(item);
+    // Publish the in-memory result only after the single local durable write succeeds.
+    this.rendererState = await this._saveRendererState(state);
+    return structuredClone(this.rendererState);
+  }
+
   async mutateScheduledContent(payload = {}) {
     return this._runPublisherTask(async () => {
       await this.ensureReady();
       const { action, id, expectedRevision } = payload;
+      if (action === 'create-item') return this._createQueueItemUnlocked(payload);
       if (!['delete-item', 'delete-slot', 'delete-category', 'update-item', 'update-category', 'reschedule'].includes(action) || typeof id !== 'string') {
         throw new Error('Invalid scheduled content mutation.');
       }

@@ -3577,3 +3577,138 @@ test('edge attachment matches cannot substitute another Page post', async () => 
     assert.equal(result.ok, false);
   }, { edges: [{ data: [lookupPostFixture('other-page_post', { attachments: { data: [{ target: { id: 'photo-1' } }] } })] }] });
 });
+
+async function seedQueueSubmission(service) {
+  const scheduledAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+  await service.saveState({
+    settings: { pages: [{ id: 'page-submit', name: 'Synthetic Page' }] },
+    categories: [{ id: 'category-submit', pageId: 'page-submit', name: 'Synthetic category' }],
+    queueItems: [],
+    scheduleSlots: [{ id: 'slot-submit', pageId: 'page-submit', categoryId: 'category-submit', scheduledAt }]
+  });
+  return {
+    action: 'create-item', id: 'submission-one', position: 'bottom',
+    updates: { id: 'submission-one', pageId: 'page-submit', categoryId: 'category-submit', text: 'Synthetic new post',
+      type: 'text', firstComment: 'Synthetic comment', assignedSlotId: 'slot-submit', assignedScheduledAt: scheduledAt }
+  };
+}
+
+test('create-item uses current schedule without weakening stale snapshot or edit guards', async () => {
+  await withService(async (service) => {
+    const request = await seedQueueSubmission(service);
+    const stale = structuredClone(service.rendererState);
+    service.rendererState.queueItems.push({ id: 'unrelated', pageId: 'page-submit', categoryId: 'category-submit', status: 'scheduled', deliveryCheckedAt: 'new-check', order: 1 });
+    service.rendererState = await service._saveRendererState(service.rendererState);
+    const result = await service.mutateScheduledContent({ ...request, expectedRevision: stale.stateRevision });
+    assert.equal(result.queueItems.find((item) => item.id === 'unrelated').deliveryCheckedAt, 'new-check');
+    assert.equal(result.scheduleSlots[0].assignedQueueItemId, request.id);
+    assert.equal(result.queueItems.find((item) => item.id === request.id).status, 'queued');
+    await assert.rejects(service.saveState(stale), /schedule changed/);
+    await assert.rejects(service.mutateScheduledContent({ action: 'update-item', id: request.id, expectedRevision: stale.stateRevision, updates: { text: 'stale' } }), /schedule changed/);
+  });
+});
+
+test('create-item serializes duplicate submissions and durably replays without restarting delivery', async () => {
+  await withService(async (service) => {
+    const request = await seedQueueSubmission(service);
+    service.onboarding.getConfig = async () => ({ hostedPublishingEnabled: true });
+    const [first, replay] = await Promise.all([service.mutateScheduledContent(request), service.mutateScheduledContent(request)]);
+    assert.equal(first.stateRevision, replay.stateRevision);
+    assert.equal(replay.queueItems.length, 1);
+    assert.equal(replay.queueItems[0].hostedPostStatus, 'pending-upload');
+    assert.ok(replay.queueItems[0].postJobId);
+    const fingerprint = replay.queueItems[0].queueSubmissionFingerprint;
+    const rendererSnapshot = structuredClone(replay);
+    delete rendererSnapshot.queueItems[0].queueSubmissionFingerprint;
+    await service.saveState(rendererSnapshot);
+    assert.equal(service.rendererState.queueItems[0].queueSubmissionFingerprint, fingerprint);
+    service.rendererState.queueItems[0].hostedPostStatus = 'armed';
+    service.rendererState.queueItems[0].deliveryCheckedAt = 'later-check';
+    service.rendererState = await service._saveRendererState(service.rendererState);
+    // Load the actual persisted record rather than relying on an in-memory receipt.
+    const stateStore = require(stateStoreModulePath);
+    service.rendererState = await stateStore.loadRendererState();
+    const revision = service.rendererState.stateRevision;
+    const later = await service.mutateScheduledContent({ ...request, updates: { ...request.updates, createdAt: 'later', order: 99, scheduleLog: [] } });
+    assert.equal(later.stateRevision, revision);
+    assert.equal(later.queueItems[0].hostedPostStatus, 'armed');
+    assert.equal(later.queueItems[0].postJobId, first.queueItems[0].postJobId);
+    await assert.rejects(service.mutateScheduledContent({ ...request, updates: { ...request.updates, text: 'different' } }), /different content/);
+    await assert.rejects(service.mutateScheduledContent({ ...request, position: 'top' }), /different content/);
+  });
+});
+
+test('create-item rejects changed, occupied, uncertain or missing authoritative targets without writes', async () => {
+  await withService(async (service) => {
+    const request = await seedQueueSubmission(service);
+    const baseline = structuredClone(service.rendererState);
+    const cases = [
+      (s) => { s.scheduleSlots[0].scheduledAt = new Date(Date.now() + 48 * 60 * 60_000).toISOString(); },
+      (s) => { s.scheduleSlots = []; },
+      (s) => { s.scheduleSlots[0].assignedQueueItemId = 'another'; },
+      (s) => { s.queueItems.push({ id: 'another', assignedSlotId: 'slot-submit' }); },
+      (s) => { s.scheduleSlots[0].recoveryRequired = true; },
+      (s) => { s.scheduleSlots[0].publishReconciliationRequired = true; },
+      (s) => { s.scheduleSlots[0].cancellationUncertain = true; },
+      (s) => { s.scheduleSlots[0].facebookScheduledObjectId = 'remote'; },
+      (s) => { s.scheduleSlots[0].publishedPostId = 'published'; },
+      (s) => { s.scheduleSlots[0].status = 'failed'; },
+      (s) => { s.scheduleSlots[0].pageId = 'other'; },
+      (s) => { s.categories = []; },
+      (s) => { s.categories[0].pageId = 'other'; },
+      (s) => { s.settings.pages[0].isEnabled = false; },
+      (s) => { s.settings.pages = []; },
+      (s) => { s.contentTombstones = { queueItems: [request.id] }; },
+      (s) => { s.contentTombstones = { scheduleSlots: ['slot-submit'] }; }
+    ];
+    let saves = 0;
+    service._saveRendererState = async () => { saves++; throw new Error('Unexpected write'); };
+    for (const change of cases) {
+      service.rendererState = structuredClone(baseline);
+      change(service.rendererState);
+      const before = structuredClone(service.rendererState);
+      await assert.rejects(service.mutateScheduledContent(request), /changed|available|occupied|reconciliation|removed/);
+      assert.deepEqual(service.rendererState, before);
+    }
+    assert.equal(saves, 0);
+  });
+});
+
+test('create-item preserves memory on save failure and cannot import operational state', async () => {
+  await withService(async (service) => {
+    const request = await seedQueueSubmission(service);
+    const before = structuredClone(service.rendererState);
+    const save = service._saveRendererState.bind(service);
+    service._saveRendererState = async () => { throw new Error('Synthetic storage failure'); };
+    await assert.rejects(service.mutateScheduledContent(request), /Synthetic storage failure/);
+    assert.deepEqual(service.rendererState, before);
+    service._saveRendererState = save;
+    const result = await service.mutateScheduledContent({ ...request, updates: { ...request.updates,
+      status: 'published', publishedPostId: 'forged', facebookScheduledObjectId: 'forged', postJobId: 'forged',
+      hostedPostStatus: 'armed', queueSubmissionFingerprint: 'forged' } });
+    assert.equal(result.queueItems[0].status, 'queued');
+    assert.equal(result.queueItems[0].publishedPostId, '');
+    assert.equal(result.queueItems[0].facebookScheduledObjectId, '');
+    assert.equal(result.queueItems[0].postJobId, '');
+    assert.notEqual(result.queueItems[0].queueSubmissionFingerprint, 'forged');
+  });
+});
+
+test('create-item queues unslotted posts in requested order and performs no remote action', async () => {
+  await withService(async (service) => {
+    const request = await seedQueueSubmission(service);
+    let remoteAttempts = 0;
+    service._cancelReservation = async () => { remoteAttempts++; throw new Error('Forbidden cancellation'); };
+    service.runPublisherNow = async () => { remoteAttempts++; throw new Error('Forbidden publication'); };
+    const submit = (id, position) => service.mutateScheduledContent({ ...request, id, position,
+      updates: { ...request.updates, id, assignedSlotId: '', assignedScheduledAt: '' } });
+    await submit('first', 'bottom');
+    await submit('second', 'bottom');
+    const result = await submit('third', 'top');
+    assert.deepEqual(result.queueItems.slice().sort((a, b) => a.order - b.order).map((item) => item.id), ['third', 'first', 'second']);
+    assert.equal(result.scheduleSlots[0].assignedQueueItemId, '');
+    assert.equal(remoteAttempts, 0);
+    await assert.rejects(service.mutateScheduledContent({ ...request, id: '' }), /Invalid queue item/);
+    await assert.rejects(service.mutateScheduledContent({ ...request, updates: { ...request.updates, assignedSlotId: '' } }), /requires a selected schedule slot/);
+  });
+});

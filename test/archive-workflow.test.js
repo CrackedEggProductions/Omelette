@@ -89,6 +89,17 @@ test('archive operations serialize imports against cleanup and preserve interrup
   });
 });
 
+test('queue staging preserves the source even when the configured archive mode is move', async () => {
+  await fixture(async ({ root, state, createContext }) => {
+    state.settings.archive.transferMode = 'move';
+    const source = path.join(root, 'queue-stage.jpg');
+    await fs.promises.writeFile(source, 'recoverable image');
+    const result = await createContext().archiveSelectedFiles([source], { preserveSource: true });
+    assert.equal(await fs.promises.readFile(source, 'utf8'), 'recoverable image');
+    assert.equal(await fs.promises.readFile(result.paths[0], 'utf8'), 'recoverable image');
+  });
+});
+
 test('a mid-import move failure restores earlier source files with recoverable provenance', async (t) => {
   await fixture(async ({ root, directory, state, createContext }) => {
     state.settings.archive.transferMode = 'move';

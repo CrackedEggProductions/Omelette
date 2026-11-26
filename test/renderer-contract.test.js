@@ -104,12 +104,12 @@ test('calendar slot composer persists an explicit slot assignment', () => {
   assert.match(appSource, /openQueueComposer\(slot\.categoryId,\s*slot\.id\)/);
   assert.match(appSource, /assignedSlotId:\s*targetSlot\?\.id/);
   assert.match(appSource, /assignedScheduledAt:\s*targetSlot\?\.scheduledAt/);
-  assert.match(appSource, /targetSlot\.assignedQueueItemId\s*=\s*payload\.id/);
+  assert.match(appSource, /action:\s*"create-item",\s*id:\s*payload\.id,\s*updates:\s*payload/);
 });
 
 test('composer archive calls include scheduled Page context when a slot is selected', () => {
   assert.match(appSource, /function buildDraftArchiveContext\(pageId,\s*scheduledAt\)/);
-  assert.match(appSource, /archiveMedia\(sourcePaths,\s*archiveSettings,\s*archiveContext\)/);
+  assert.match(appSource, /archiveMedia\(sourcePaths,\s*\{\s*\.\.\.archiveSettings,\s*preserveSource\s*\},\s*archiveContext\)/);
   assert.match(appSource, /archiveDraftMediaForSubmit\(buildDraftArchiveContext\(\s*pageId,\s*targetSlot\?\.scheduledAt \|\| existing\?\.assignedScheduledAt/);
 });
 

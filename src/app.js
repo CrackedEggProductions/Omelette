@@ -1501,7 +1501,7 @@ function buildDraftArchiveContext(pageId, scheduledAt) {
   };
 }
 
-async function archiveMediaForSubmit(paths, archiveContext = {}) {
+async function archiveMediaForSubmit(paths, archiveContext = {}, { preserveSource = false } = {}) {
   const sourcePaths = normalizeMediaPathList(paths);
   if (!sourcePaths.length) {
     return [];
@@ -1510,7 +1510,7 @@ async function archiveMediaForSubmit(paths, archiveContext = {}) {
   if (!archiveSettings.enabled) {
     return sourcePaths;
   }
-  const result = await window.schedulerApi.archiveMedia(sourcePaths, archiveSettings, archiveContext);
+  const result = await window.schedulerApi.archiveMedia(sourcePaths, { ...archiveSettings, preserveSource }, archiveContext);
   if (result.archiveInfo) {
     archiveController.syncInfo(result.archiveInfo);
     renderArchivePanel();
@@ -1519,9 +1519,9 @@ async function archiveMediaForSubmit(paths, archiveContext = {}) {
   return archivedPaths.length ? archivedPaths : sourcePaths;
 }
 
-async function archiveDraftMediaForSubmit(archiveContext = {}) {
+async function archiveDraftMediaForSubmit(archiveContext = {}, archiveOptions = {}) {
   state.draftMediaPaths = await archiveMediaForSubmit(
-    state.draftMediaPaths.length ? state.draftMediaPaths : [state.draftMediaPath], archiveContext
+    state.draftMediaPaths.length ? state.draftMediaPaths : [state.draftMediaPath], archiveContext, archiveOptions
   );
   state.draftMediaPath = state.draftMediaPaths[0] || "";
   return state.draftMediaPaths;
@@ -1605,10 +1605,13 @@ async function onQueueSubmit(event) {
   try {
     const existing = state.data.queueItems.find((item) => item.id === state.editingQueueItemId);
     const targetSlot = state.data.scheduleSlots.find((slot) => slot.id === state.composerSlotId);
+    if (state.editingQueueItemId && !existing) throw new Error("This queue item is no longer available. Your draft has been kept.");
+    if (state.composerSlotId && !targetSlot) throw new Error("This schedule slot is no longer available. Your draft has been kept.");
+    const position = elements.queuePosition.value;
     const archivedMediaPaths = await archiveDraftMediaForSubmit(buildDraftArchiveContext(
       pageId,
       targetSlot?.scheduledAt || existing?.assignedScheduledAt || ""
-    ));
+    ), { preserveSource: true });
     const normalizedMedia = normalizeQueueItemMedia({
       type,
       mediaPaths: archivedMediaPaths,
@@ -1666,13 +1669,11 @@ async function onQueueSubmit(event) {
         action: "update-item", id: existing.id, updates: payload, expectedRevision: state.data.stateRevision
       }));
     } else {
-      insertQueueItem(payload, elements.queuePosition.value);
-    }
-    if (targetSlot && !existing) {
-      targetSlot.assignedQueueItemId = payload.id;
+      state.data = normalizeState(await window.schedulerApi.mutateScheduledContent({
+        action: "create-item", id: payload.id, updates: payload, position
+      }));
     }
 
-    if (!existing) await persist();
     resetQueueForm();
     closeComposerModal({ reset: false });
     render();
@@ -1807,8 +1808,8 @@ async function onPostEditorSubmit(event) {
   setEditorBusy(true);
   try {
     const archivedPaths = await archiveMediaForSubmit(sourcePaths,
-      buildDraftArchiveContext(item.pageId, item.assignedScheduledAt));
-    // Keep moved/imported files in the draft even if cancellation or saving fails.
+      buildDraftArchiveContext(item.pageId, item.assignedScheduledAt), { preserveSource: true });
+    // Keep the staged copy in the draft even if cancellation or saving fails.
     state.editorMediaPaths = archivedPaths;
     state.editorMediaPath = archivedPaths[0] || "";
     const normalizedMedia = normalizeQueueItemMedia({ type, mediaPaths: archivedPaths,
@@ -2553,25 +2554,6 @@ function queuedItemsSorted() {
 
 function nextQueueOrder() {
   return queuedItemsSorted().length + 1;
-}
-
-function insertQueueItem(item, position) {
-  const existing = state.data.queueItems.findIndex((entry) => entry.id === item.id);
-  if (existing >= 0) {
-    state.data.queueItems[existing] = { ...item, order: state.data.queueItems[existing].order };
-    return;
-  }
-  const queued = queuedItemsSorted();
-  if (position === "top") {
-    queued.forEach((entry, index) => {
-      const match = state.data.queueItems.find((candidate) => candidate.id === entry.id);
-      match.order = index + 2;
-    });
-    item.order = 1;
-  } else {
-    item.order = queued.length + 1;
-  }
-  state.data.queueItems.push(item);
 }
 
 function slotsForDate(dateKey) {
